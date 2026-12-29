@@ -16,7 +16,8 @@ back in `roof/csrs/`.  The service needs an account.  Then:
     gps-survey import roof roof/csrs/survey.sum   # writes roof/result.json
 
 `capture` records 24 h unless `--hours` says otherwise, sets the receiver
-up in RAM only, and takes u-blox F9 receivers over USB.  Do not use it
+up in RAM only, and takes u-blox receivers over USB: an F9
+with `--bands`, an M8 that sends raw data (an M8T) without.  Do not use it
 on a receiver that serves time.
 
 Logs made otherwise go in `roof/raw/` as `.ubx` files.  They need

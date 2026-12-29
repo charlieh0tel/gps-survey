@@ -1,32 +1,76 @@
-//! Sets up a u-blox F9 receiver to record from, in RAM only.
+//! Sets up a u-blox F9 or M8 receiver to record from, in RAM only.
 
 use std::io::{self, Read, Write};
+use std::ops::RangeInclusive;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
+use gps_types::units::Milliseconds;
 use thiserror::Error;
+use ublox_ubx::cfg::{CfgMsg, CfgRate, TimeReference};
 use ublox_ubx::frame::{Deframer, Encode, EncodeError, MessageId, poll};
-use ublox_ubx::message::{CFG_VALGET, CFG_VALSET, MON_VER, Message};
+use ublox_ubx::message::{
+    CFG_MSG, CFG_RATE, CFG_VALGET, CFG_VALSET, MON_VER, Message, NAV_PVT, RXM_RAWX, RXM_SFRBX,
+};
+use ublox_ubx::mon::MonVer;
 use ublox_ubx::val::{CfgValGetPoll, CfgValSet, ConfigItem, ConfigKey, Layer, Layers};
 
 use crate::log::PAYLOAD_MOST;
 
+/// The major protocol versions of the M8 generation, and the first with
+/// the configuration items of the F9's.
+const M8_PROTOCOLS: RangeInclusive<u32> = 15..=23;
+const F9_PROTOCOL_FIRST: u32 = 27;
+
+/// What a MON-VER extension starts with that gives the protocol version.
+const PROTOCOL_NAME: &str = "PROTVER";
+
 /// How long a receiver may take to answer.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
+
+/// How long its raw data may take to start.
+const RAW_TIME: Duration = Duration::from_secs(30);
 
 /// The wait after a change of signals, which restarts the receiver's
 /// tracking: 0.5 s at least (TIM 2.25 interface description, 5.9.19).
 const SIGNAL_RESTART: Duration = Duration::from_secs(1);
 
 /// Milliseconds between measurements.
-const MEASUREMENT_INTERVAL: u64 = 1000;
+const MEASUREMENT_INTERVAL: u16 = 1000;
+
+/// Measurements to a navigation solution.
+const MEASUREMENTS_PER_FIX: u16 = 1;
 
 /// Room for what one read may give.
 const READ_MOST: usize = 1 << 16;
 
 /// Room for any command sent here.
 const COMMAND_MOST: usize = 512;
+
+/// A generation of receivers set up in the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Generation {
+    M8,
+    F9,
+}
+
+impl Generation {
+    fn of(protocol: Option<u32>) -> Result<Self, ReceiverError> {
+        match protocol {
+            Some(major) if M8_PROTOCOLS.contains(&major) => Ok(Self::M8),
+            Some(major) if major >= F9_PROTOCOL_FIRST => Ok(Self::F9),
+            _ => Err(ReceiverError::Unsupported(protocol)),
+        }
+    }
+}
+
+/// What setting a receiver up did to its tracking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tracking {
+    Kept,
+    Restarted,
+}
 
 /// The two bands to record.  An F9T does one pair at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -70,8 +114,8 @@ impl Bands {
 /// What the receiver is to send, over USB, once a second.
 fn output_items() -> Vec<ConfigItem> {
     [
-        (ConfigKey::RATE_MEAS, MEASUREMENT_INTERVAL),
-        (ConfigKey::RATE_NAV, 1),
+        (ConfigKey::RATE_MEAS, u64::from(MEASUREMENT_INTERVAL)),
+        (ConfigKey::RATE_NAV, u64::from(MEASUREMENTS_PER_FIX)),
         (ConfigKey::MSGOUT_UBX_RXM_RAWX_USB, 1),
         (ConfigKey::MSGOUT_UBX_RXM_SFRBX_USB, 1),
         (ConfigKey::MSGOUT_UBX_NAV_PVT_USB, 1),
@@ -93,6 +137,12 @@ pub(crate) enum ReceiverError {
     Io(#[from] io::Error),
     #[error("cannot encode a command: {0:?}")]
     Encode(EncodeError),
+    #[error("the receiver's protocol version is not one known here: {0:?}")]
+    Unsupported(Option<u32>),
+    #[error("this receiver has two bands to choose from: give --bands")]
+    BandsNeeded,
+    #[error("this receiver has only L1: leave --bands out")]
+    OneBand,
     #[error("the receiver did not answer {0}")]
     NoAnswer(&'static str),
     #[error("the receiver refused {0}")]
@@ -137,19 +187,70 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
         Ok(&self.buffer[..length])
     }
 
-    /// Asks for the version, which puts it in the log, and sets the
-    /// signals and the messages.  Settings already right are left alone,
-    /// so tracking is not restarted for nothing.  Says whether it was.
-    pub(crate) fn configure(&mut self, bands: Bands) -> Result<bool, ReceiverError> {
-        let mut command = [0; COMMAND_MOST];
-        let length = poll(MON_VER, &mut command).map_err(ReceiverError::Encode)?;
-        self.port.write_all(&command[..length])?;
-        self.answer("MON-VER", |message| {
-            matches!(message, Message::MonVer(_)).then_some(())
+    /// Asks for the version, which puts it in the log, sets the receiver
+    /// up as its generation needs, and waits for its raw data.
+    pub(crate) fn configure(&mut self, bands: Option<Bands>) -> Result<Tracking, ReceiverError> {
+        self.poll(MON_VER)?;
+        let protocol = self.answer("MON-VER", ANSWER_TIME, |message| match message {
+            Message::MonVer(version) => Some(protocol(version)),
+            _ => None,
         })?;
+        let tracking = match (Generation::of(protocol)?, bands) {
+            (Generation::F9, Some(bands)) => self.configure_f9(bands)?,
+            (Generation::M8, None) => self.configure_m8()?,
+            (Generation::F9, None) => return Err(ReceiverError::BandsNeeded),
+            (Generation::M8, Some(_)) => return Err(ReceiverError::OneBand),
+        };
+        self.answer("with RXM-RAWX", RAW_TIME, |message| {
+            matches!(message, Message::RxmRawx(_)).then_some(())
+        })?;
+        Ok(tracking)
+    }
+
+    /// Settings already right are left alone, so tracking is not
+    /// restarted for nothing.
+    fn configure_f9(&mut self, bands: Bands) -> Result<Tracking, ReceiverError> {
         let restarted = self.set(&bands.items(), SIGNAL_RESTART)?;
         self.set(&output_items(), Duration::ZERO)?;
-        Ok(restarted)
+        Ok(if restarted {
+            Tracking::Restarted
+        } else {
+            Tracking::Kept
+        })
+    }
+
+    /// Leaves the satellite systems as they are: to turn Galileo on, an
+    /// M8 must be saved to and reset (M8 protocol specification,
+    /// 32.10.13, p. 208).
+    fn configure_m8(&mut self) -> Result<Tracking, ReceiverError> {
+        self.command(
+            "CFG-RATE",
+            CFG_RATE,
+            &CfgRate {
+                measurement_rate: Milliseconds(MEASUREMENT_INTERVAL),
+                navigation_rate: MEASUREMENTS_PER_FIX,
+                time_reference: TimeReference::Gps,
+            },
+        )?;
+        for message in [RXM_RAWX, RXM_SFRBX, NAV_PVT] {
+            self.command("CFG-MSG", CFG_MSG, &CfgMsg { message, rate: 1 })?;
+        }
+        Ok(Tracking::Kept)
+    }
+
+    /// Sends a command and waits for it to be acknowledged.
+    fn command(
+        &mut self,
+        name: &'static str,
+        id: MessageId,
+        message: &impl Encode,
+    ) -> Result<(), ReceiverError> {
+        self.send(message)?;
+        if self.answer(name, ANSWER_TIME, |message| acknowledgment(message, id))? {
+            Ok(())
+        } else {
+            Err(ReceiverError::Refused(name))
+        }
     }
 
     /// Sets what differs, and checks that it took.
@@ -158,15 +259,15 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
         if wrong.is_empty() {
             return Ok(false);
         }
-        self.send(&CfgValSet {
-            layers: Layers::RAM,
-            transaction: None,
-            items: &wrong,
-        })?;
-        let accepted = self.answer("CFG-VALSET", |message| acknowledgment(message, CFG_VALSET))?;
-        if !accepted {
-            return Err(ReceiverError::Refused("CFG-VALSET"));
-        }
+        self.command(
+            "CFG-VALSET",
+            CFG_VALSET,
+            &CfgValSet {
+                layers: Layers::RAM,
+                transaction: None,
+                items: &wrong,
+            },
+        )?;
         sleep(wait);
         let wrong = self.differing(items)?;
         if wrong.is_empty() {
@@ -187,7 +288,7 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
             keys: &keys,
         })?;
         let now = self
-            .answer("CFG-VALGET", |message| match message {
+            .answer("CFG-VALGET", ANSWER_TIME, |message| match message {
                 Message::CfgValGet(values) => Some(Some(values.items().collect::<Vec<_>>())),
                 _ => (acknowledgment(message, CFG_VALGET) == Some(false)).then_some(None),
             })?
@@ -197,6 +298,12 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
             .filter(|item| !now.contains(item))
             .copied()
             .collect())
+    }
+
+    fn poll(&mut self, id: MessageId) -> Result<(), ReceiverError> {
+        let mut command = [0; COMMAND_MOST];
+        let length = poll(id, &mut command).map_err(ReceiverError::Encode)?;
+        Ok(self.port.write_all(&command[..length])?)
     }
 
     fn send(&mut self, message: &impl Encode) -> Result<(), ReceiverError> {
@@ -211,11 +318,12 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
     fn answer<T>(
         &mut self,
         name: &'static str,
+        time: Duration,
         wanted: impl Fn(&Message<'_>) -> Option<T>,
     ) -> Result<T, ReceiverError> {
         let mut deframer = Deframer::<PAYLOAD_MOST>::new();
         let start = Instant::now();
-        while start.elapsed() < ANSWER_TIME {
+        while start.elapsed() < time {
             for byte in self.pump()? {
                 if let Some(Ok(frame)) = deframer.push(*byte)
                     && let Some(message) = Message::parse(frame)
@@ -229,6 +337,20 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
     }
 }
 
+/// A receiver's major protocol version.
+fn protocol(version: &MonVer<'_>) -> Option<u32> {
+    version.extensions().find_map(|extension| {
+        str::from_utf8(extension)
+            .ok()?
+            .strip_prefix(PROTOCOL_NAME)?
+            .trim_start_matches(['=', ' '])
+            .split('.')
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+
 /// Whether a message acknowledges a command, or refuses it.
 fn acknowledgment(message: &Message<'_>, command: MessageId) -> Option<bool> {
     match message {
@@ -240,11 +362,14 @@ fn acknowledgment(message: &Message<'_>, command: MessageId) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bands, Receiver, ReceiverError};
+    use super::{Bands, Receiver, ReceiverError, Tracking};
     use std::collections::{BTreeMap, VecDeque};
     use std::io::{self, Read, Write};
     use ublox_ubx::frame::encode;
-    use ublox_ubx::message::{ACK_ACK, ACK_NAK, CFG_VALGET, MON_VER};
+    use ublox_ubx::message::{ACK_ACK, ACK_NAK, CFG_VALGET, MON_VER, RXM_RAWX};
+
+    const F9: &str = "PROTVER=29.25";
+    const M8: &str = "PROTVER=22.00";
 
     /// What a fake receiver does with a CFG-VALSET.
     #[derive(Clone, Copy, PartialEq)]
@@ -258,15 +383,20 @@ mod tests {
     /// values of one or two bytes.
     struct Fake {
         manner: Manner,
+        protocol: &'static str,
+        /// The messages a CFG-MSG has turned on, class and ID.
+        messages: Vec<[u8; 2]>,
         settings: BTreeMap<u32, Vec<u8>>,
         sets: usize,
         out: VecDeque<u8>,
     }
 
     impl Fake {
-        fn new(manner: Manner) -> Self {
+        fn new(protocol: &'static str, manner: Manner) -> Self {
             Self {
                 manner,
+                protocol,
+                messages: Vec::new(),
                 settings: BTreeMap::new(),
                 sets: 0,
                 out: VecDeque::new(),
@@ -288,7 +418,23 @@ mod tests {
         fn write(&mut self, frame: &[u8]) -> io::Result<usize> {
             let payload = &frame[6..frame.len() - 2];
             match (frame[2], frame[3]) {
-                (0x0a, 0x04) => self.reply(MON_VER, &[0; 40]),
+                (0x0a, 0x04) => {
+                    let mut version = [0; 70];
+                    version[40..40 + self.protocol.len()].copy_from_slice(self.protocol.as_bytes());
+                    self.reply(MON_VER, &version);
+                }
+                (0x06, id @ (0x01 | 0x08)) => {
+                    assert_eq!(self.protocol, M8, "an F9 takes no such command");
+                    if let [class, message, 1] = *payload {
+                        self.messages.push([class, message]);
+                    }
+                    let answer = if self.manner == Manner::Refuses {
+                        ACK_NAK
+                    } else {
+                        ACK_ACK
+                    };
+                    self.reply(answer, &[0x06, id]);
+                }
                 (0x06, 0x8a) => {
                     assert_eq!(payload[..4], [0, 1, 0, 0], "RAM only");
                     self.sets += 1;
@@ -331,6 +477,11 @@ mod tests {
 
     impl Read for Fake {
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let raw = self.messages.contains(&[0x02, 0x15])
+                || self.settings.get(&0x2091_02a7) == Some(&vec![1]);
+            if self.out.is_empty() && raw {
+                self.reply(RXM_RAWX, &[0; 16]);
+            }
             if self.out.is_empty() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
@@ -340,8 +491,11 @@ mod tests {
 
     #[test]
     fn sets_only_what_differs_and_logs_it_all() {
-        let mut receiver = Receiver::new(Fake::new(Manner::Obeys), Vec::new());
-        assert!(receiver.configure(Bands::L1L2).unwrap());
+        let mut receiver = Receiver::new(Fake::new(F9, Manner::Obeys), Vec::new());
+        assert_eq!(
+            receiver.configure(Some(Bands::L1L2)).unwrap(),
+            Tracking::Restarted
+        );
         assert_eq!(receiver.port.sets, 2);
         assert_eq!(receiver.port.settings[&0x1031_0003], [1], "GPS L2C");
         assert!(
@@ -350,10 +504,13 @@ mod tests {
         );
         assert!(receiver.log.starts_with(&[0xb5, 0x62, 0x0a, 0x04]));
 
-        assert!(!receiver.configure(Bands::L1L2).unwrap());
+        assert_eq!(
+            receiver.configure(Some(Bands::L1L2)).unwrap(),
+            Tracking::Kept
+        );
         assert_eq!(receiver.port.sets, 2, "nothing to set");
 
-        assert!(receiver.configure(Bands::L1L5).unwrap());
+        receiver.configure(Some(Bands::L1L5)).unwrap();
         assert_eq!(receiver.port.settings[&0x1031_0003], [0]);
         assert_eq!(receiver.port.settings[&0x1031_0009], [1]);
     }
@@ -361,7 +518,7 @@ mod tests {
     #[test]
     fn a_refusal_and_a_setting_not_taken_are_errors() {
         let configure =
-            |manner| Receiver::new(Fake::new(manner), Vec::new()).configure(Bands::L1L2);
+            |manner| Receiver::new(Fake::new(F9, manner), Vec::new()).configure(Some(Bands::L1L2));
         assert!(matches!(
             configure(Manner::Refuses),
             Err(ReceiverError::Refused("CFG-VALSET"))
@@ -369,6 +526,44 @@ mod tests {
         assert!(matches!(
             configure(Manner::Pretends),
             Err(ReceiverError::Unchanged(keys)) if keys.contains(&0x1031_0003)
+        ));
+    }
+
+    #[test]
+    fn an_m8_is_told_only_its_rate_and_messages() {
+        let mut receiver = Receiver::new(Fake::new(M8, Manner::Obeys), Vec::new());
+        assert_eq!(receiver.configure(None).unwrap(), Tracking::Kept);
+        assert_eq!(
+            receiver.port.messages,
+            [[0x02, 0x15], [0x02, 0x13], [0x01, 0x07]]
+        );
+        assert_eq!(receiver.port.sets, 0);
+        assert!(matches!(
+            Receiver::new(Fake::new(M8, Manner::Refuses), Vec::new()).configure(None),
+            Err(ReceiverError::Refused("CFG-RATE"))
+        ));
+    }
+
+    #[test]
+    fn bands_are_for_a_receiver_with_two() {
+        let configure = |protocol, bands| {
+            Receiver::new(Fake::new(protocol, Manner::Obeys), Vec::new()).configure(bands)
+        };
+        assert!(matches!(
+            configure(F9, None),
+            Err(ReceiverError::BandsNeeded)
+        ));
+        assert!(matches!(
+            configure(M8, Some(Bands::L1L2)),
+            Err(ReceiverError::OneBand)
+        ));
+        assert!(matches!(
+            configure("PROTVER 14.00", None),
+            Err(ReceiverError::Unsupported(Some(14)))
+        ));
+        assert!(matches!(
+            configure("", None),
+            Err(ReceiverError::Unsupported(None))
         ));
     }
 }

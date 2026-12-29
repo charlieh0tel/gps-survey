@@ -1,7 +1,8 @@
 # gps-survey design
 
 Status, 2026-12-29: `init`, `capture`, `check`, `rinex` and `import` work,
-`capture` on an F9 over USB only.
+`capture` over USB only.  Its M8 side is tested on a simulated receiver,
+not yet on a real one.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
@@ -114,6 +115,10 @@ the short baseline between them on L1 carrier phase (RTKLIB's
 within reach.  All the antennas are within a
 few meters.  Needs two receivers at once.  Not tried yet.
 
+`capture` leaves an M8's satellite systems as they are.  Its Galileo needs
+a save to battery-backed memory and a hardware reset, and GPS, which the
+F9T has too, is enough for a baseline.
+
 ## First receiver
 
 ZED-F9T-20B, firmware TIM 2.25, protocol 29.25 (polled 2026-12-29).  It
@@ -183,6 +188,9 @@ the same.  It differs in three ways:
 As `convbin` does, it drops a phase whose `cpStdev` is over 5 (0.02
 cycles).  Epochs keep the receiver's own time, some milliseconds off
 the whole second; CSRS-PPP took such a file and rejected no epoch.
+
+A 15 minute NEO-M8T log of GPS L1 agrees with `convbin` in the same way.
+GLONASS and Galileo E5a output have been compared with nothing yet.
 
 Raw logs and RINEX files hold the antenna's position, so none is
 committed: the tests make their own data.

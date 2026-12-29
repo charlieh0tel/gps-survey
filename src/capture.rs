@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use thiserror::Error;
 
-use crate::receiver::{Bands, Receiver, ReceiverError};
+use crate::receiver::{Bands, Receiver, ReceiverError, Tracking};
 use crate::survey::Survey;
 
 /// A USB port ignores its speed, but must be given one.
@@ -50,7 +50,7 @@ pub(crate) fn parse_hours(text: &str) -> Result<f64, String> {
 pub(crate) fn run(
     survey: &Survey,
     device: &Path,
-    bands: Bands,
+    bands: Option<Bands>,
     hours: f64,
 ) -> Result<(), CaptureError> {
     let end = Instant::now() + Duration::from_secs_f64(hours * SECONDS_PER_HOUR);
@@ -81,7 +81,7 @@ pub(crate) fn run(
 
 type Recording = Receiver<Box<dyn serialport::SerialPort>, File>;
 
-fn start(survey: &Survey, device: &Path, bands: Bands) -> Result<Recording, CaptureError> {
+fn start(survey: &Survey, device: &Path, bands: Option<Bands>) -> Result<Recording, CaptureError> {
     let name = device.display().to_string();
     let port = serialport::new(&name, BAUD)
         .timeout(READ_TIMEOUT)
@@ -92,11 +92,14 @@ fn start(survey: &Survey, device: &Path, bands: Bands) -> Result<Recording, Capt
     let file = File::create_new(&path)
         .map_err(|error| CaptureError::File(path.display().to_string(), error))?;
     let mut receiver = Receiver::new(port, file);
-    let restarted = receiver.configure(bands)?;
+    let tracking = receiver.configure(bands)?;
     tell(&format!(
         "recording to {}; signals {}",
         path.display(),
-        if restarted { "changed" } else { "as they were" }
+        match tracking {
+            Tracking::Restarted => "changed",
+            Tracking::Kept => "as they were",
+        }
     ));
     Ok(receiver)
 }

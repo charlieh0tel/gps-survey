@@ -35,14 +35,16 @@ struct Arguments {
 enum Command {
     /// Make a survey directory with a survey.toml to fill in.
     Init { directory: PathBuf },
-    /// Record a u-blox F9's raw data.  Its settings change in RAM only.
+    /// Record the raw data of a u-blox F9 or M8.  Its settings change in
+    /// RAM only.
     Capture {
         directory: PathBuf,
         /// The receiver's USB port.
         #[arg(long)]
         device: PathBuf,
+        /// Which pair, for a receiver with two bands.
         #[arg(long, value_enum)]
-        bands: Bands,
+        bands: Option<Bands>,
         #[arg(long, default_value_t = 24.0, value_parser = capture::parse_hours)]
         hours: f64,
     },
