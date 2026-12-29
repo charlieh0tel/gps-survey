@@ -210,9 +210,10 @@ fn satellites_on_two_bands(epoch: &Epoch, system: System) -> usize {
 mod tests {
     use super::Report;
     use crate::log::{Epoch, GpsTime, Log, Receiver};
-    use crate::signal::{GPS_L1_CA, GPS_L2_CL, identify};
+    use crate::signal::identify;
     use crate::track::{Observation, Phase};
     use ublox_ubx::message::SYSTEM_GPS;
+    use ublox_ubx::message::{SIGNAL_GPS_L1_CA, SIGNAL_GPS_L2_CL};
 
     /// A log of a 30 s epoch each, from GPS satellites 1 to `count` on
     /// L1 and L2C, without the epochs `missing` names.
@@ -222,7 +223,9 @@ mod tests {
             .map(|index| Epoch {
                 time: GpsTime::new(2451, f64::from(index) * 30.0),
                 observations: (1..=count)
-                    .flat_map(|number| [GPS_L1_CA, GPS_L2_CL].map(|signal| (number, signal)))
+                    .flat_map(|number| {
+                        [SIGNAL_GPS_L1_CA, SIGNAL_GPS_L2_CL].map(|signal| (number, signal))
+                    })
                     .map(|(number, signal)| {
                         let (satellite, code) = identify(SYSTEM_GPS, number, signal).unwrap();
                         Observation {
@@ -235,7 +238,7 @@ mod tests {
                             }),
                             doppler: 0.0,
                             strength: 45,
-                            channel: 0,
+                            channel: None,
                         }
                     })
                     .collect(),

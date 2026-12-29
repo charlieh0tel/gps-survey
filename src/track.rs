@@ -11,9 +11,6 @@ use crate::signal::{Code, Satellite};
 /// keeping.  RTKLIB's convbin has the same limit.
 const PHASE_DEVIATION_MOST: u8 = 5;
 
-/// What a GLONASS `freqId` is over its frequency channel.
-const CHANNEL_OFFSET: i8 = 7;
-
 /// Where `locktime` stops counting, in milliseconds.
 const LOCK_TIME_MOST: i64 = 64_500;
 
@@ -31,7 +28,7 @@ pub(crate) struct Observation {
     /// C/N0, in dB-Hz.
     pub(crate) strength: u8,
     /// A GLONASS satellite's frequency channel, -7 to 6.
-    pub(crate) channel: i8,
+    pub(crate) channel: Option<i8>,
 }
 
 /// A carrier phase good enough to use.
@@ -107,21 +104,17 @@ impl Tracker {
             }),
             doppler: f64::from(f32::from_bits(measurement.doppler.0)),
             strength: measurement.signal.0,
-            channel: channel(measurement.frequency),
+            channel: measurement.glonass_slot(),
         }
     }
-}
-
-/// The GLONASS channel of a `freqId`.
-const fn channel(frequency: u8) -> i8 {
-    frequency.cast_signed().wrapping_sub(CHANNEL_OFFSET)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::Tracker;
-    use crate::signal::{GPS_L1_CA, identify};
+    use crate::signal::identify;
     use gps_types::units::{DecibelHertz, Milliseconds};
+    use ublox_ubx::message::SIGNAL_GPS_L1_CA;
     use ublox_ubx::message::SYSTEM_GPS;
     use ublox_ubx::rxm::Measurement;
     use ublox_ubx::units::{F32Bits, F64Bits};
@@ -134,7 +127,7 @@ pub(crate) mod tests {
             doppler: F32Bits((-860.941_f32).to_bits()),
             system: SYSTEM_GPS,
             id: 5,
-            signal_id: GPS_L1_CA,
+            signal_id: SIGNAL_GPS_L1_CA,
             frequency: 0,
             lock_time: Milliseconds(lock),
             signal: DecibelHertz(45),
@@ -152,7 +145,7 @@ pub(crate) mod tests {
     /// and gives each phase's `slipped`.
     fn slips(epochs: &[(Measurement, bool)]) -> Vec<Option<bool>> {
         let mut tracker = Tracker::default();
-        let signal = identify(SYSTEM_GPS, 5, GPS_L1_CA).unwrap();
+        let signal = identify(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA).unwrap();
         (0..)
             .step_by(1000)
             .zip(epochs)
@@ -235,7 +228,7 @@ pub(crate) mod tests {
     #[test]
     fn a_reacquired_signal_is_a_slip_even_with_a_longer_lock() {
         let mut tracker = Tracker::default();
-        let signal = identify(SYSTEM_GPS, 5, GPS_L1_CA).unwrap();
+        let signal = identify(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA).unwrap();
         tracker.observe(0, false, true, signal, &measurement(1000));
         let after = tracker.observe(20_000, false, true, signal, &measurement(5000));
         assert!(after.phase.unwrap().slipped);

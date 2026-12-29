@@ -190,9 +190,9 @@ dependencies = [
 
 [[package]]
 name = "gps-types"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93ce00d7456fe52ceb17e585a75f5d3f9f15648a7332ea1e29bb658684ff1360"
+checksum = "91ee740ffc90261cc71758ca7441e400c6027051913bc4e879c665ac625ae7d2"
 dependencies = [
  "thiserror",
 ]
@@ -569,9 +569,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "ublox-ubx"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73b8c91e4476d3d4d7dc671fe52f92b13c0690e6fbf80ca2a51595f1ffc4362d"
+checksum = "4eaa8faffae084db43356ad6c18c02f675c585b2632fb2a8bc0fef3f5da98e68"
 dependencies = [
  "gps-types",
  "thiserror",
