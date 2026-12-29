@@ -35,6 +35,9 @@
   making a commit before moving onto something unrelated.
 - All tests must pass before committing.
 - Never use -a to commit; always enumerate the files.
+- Make changes in a git worktree under `work/`, one per branch:
+  `git worktree add work/<branch> -b <branch>`.  Remove it once merged,
+  with `git worktree remove`.  `/work` is in `.gitignore`.
 
 
 ## Programming Rules
