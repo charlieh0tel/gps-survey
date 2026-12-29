@@ -1,6 +1,7 @@
 # gps-survey design
 
-Status: sketch, 2026-12-29.  No code yet.
+Status, 2026-12-29: `init`, `check` and `rinex` work.  `capture` and
+`import` are not written.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
@@ -36,7 +37,7 @@ Survey directory:
 
     survey.toml    antenna, dome, ARP height, marker, receiver, notes
     raw/*.ubx      the archive; everything else can be made again
-    *.obs          sent to CSRS-PPP
+    survey.obs     sent to CSRS-PPP
     csrs/          files returned, untouched
     result.json    position, sigmas, frame, epoch, products used
 
@@ -96,7 +97,8 @@ Two signal sets are of use to CSRS-PPP:
 
 Plan: 24 h of each on the ANN-MB2 without moving it.  The two results
 rest on different constellations, so their agreement is the check on
-the whole chain.  The L1 + L2 set is not yet tried on this module.
+the whole chain.  The L1 + L2 set works on
+this module: 5 to 6 GPS satellites had both signals in the trial.
 
 Changing `CFG-SIGNAL` resets the GNSS subsystem: wait for the
 acknowledgment and then 0.5 s (TIM 2.25 interface description, 5.9.19).
@@ -115,8 +117,20 @@ its label and ran into `END OF HEADER`.  The crate still read its own
 file back, so a round trip through it proves nothing.  It also wrote no
 `SYS / PHASE SHIFT` or `GLONASS COD/PHS/BIS` line.
 
-We need one file type and few signals, so we write our
-own, tested against `convbin` on a recorded log.
+We need one file type and few signals, so we write our own.  On the 55
+minute trial log all 11167 values it shares with `convbin`'s file are
+the same.  It differs in three ways:
+
+- Only signals CSRS-PPP takes are written.
+- A phase with its half cycle unresolved is left out, not flagged.
+- The phase after such a one is flagged as a slip.
+
+As `convbin` does, it drops a phase whose `cpStdev` is over 5 (0.02
+cycles).  Epochs keep the receiver's own time, some milliseconds off
+the whole second; whether CSRS-PPP minds is not yet known.
+
+Raw logs and RINEX files hold the antenna's position, so none is
+committed: the tests make their own data.
 
 ## Risks
 
@@ -130,18 +144,17 @@ own, tested against `convbin` on a recorded log.
 - A result belongs to one antenna in one place.  Moving it voids it.
 - The survey receiver must not be one that serves time.
 
-## Work in gps-wire
+## gps-wire
 
-- `MON-VER`: done (fb4a26b).
-- `sigId` in `RXM-RAWX`: needed for the F9T.  Breaking, 0.3.0.
-- `CFG-VALSET` / `CFG-VALGET`: needed for the F9T.  The TIM 2.20 and
-  2.25 interface descriptions are in its `incoming/`.
+`ublox-ubx` 0.3.0 has what the F9T needs: `sigId` in `RXM-RAWX`,
+`MON-VER`, and `CFG-VALSET` / `CFG-VALGET`.  It is GPL-3.0-only.
+
+Checked on a 55 minute F9T log, 2026-12-29: its pseudoranges and phases
+agree with `convbin`'s RINEX to the last digit written.  Its `CFG-VALSET` encoder is not yet tried on a receiver.
 
 ## Open
 
 - Models of the NovAtel and the third antenna.
-- gps-wire 0.3.0: the owner is taking it up there.  It gates decoding
-  F9T logs, not recording them.
 - The geoid model for mean sea level height, and what each timing
   receiver expects.
 - CSRS-PPP limits on RINEX version, file size and duration: behind the

@@ -1,0 +1,31 @@
+[package]
+name = "gps-survey"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "GPL-3.0-only"
+description = "Survey a fixed GNSS antenna by way of NRCan's CSRS-PPP service"
+publish = false
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_code = "deny"
+
+[lints.clippy]
+doc_markdown = "warn"
+enum_glob_use = "deny"
+todo = "warn"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+gps-types = "0.3.0"
+jiff = "1.1.1"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.27"
+toml = "1.2.3"
+ublox-ubx = "0.3.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

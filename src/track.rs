@@ -1,0 +1,240 @@
+//! Follows each signal's carrier phase from epoch to epoch, to find
+//! where it was lost.
+
+use std::collections::BTreeMap;
+
+use ublox_ubx::rxm::Measurement;
+
+use crate::signal::{Code, Satellite};
+
+/// The largest `cpStdev`, in its units of 0.004 cycles, of a phase worth
+/// keeping.  RTKLIB's convbin has the same limit.
+const PHASE_DEVIATION_MOST: u8 = 5;
+
+/// Where `locktime` stops counting, in milliseconds.
+const LOCK_TIME_MOST: i64 = 64_500;
+
+/// One signal's measurements at one epoch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Observation {
+    pub(crate) satellite: Satellite,
+    pub(crate) code: Code,
+    /// In meters.
+    pub(crate) pseudorange: Option<f64>,
+    /// In cycles.
+    pub(crate) phase: Option<Phase>,
+    /// In hertz, positive for an approaching satellite.
+    pub(crate) doppler: f64,
+    /// C/N0, in dB-Hz.
+    pub(crate) strength: u8,
+    /// A GLONASS satellite's frequency channel, -7 to 6.
+    pub(crate) channel: i8,
+}
+
+/// A carrier phase good enough to use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Phase {
+    pub(crate) cycles: f64,
+    /// Lock may have been lost since this signal's last phase written:
+    /// its count of whole cycles may have changed.
+    pub(crate) slipped: bool,
+}
+
+/// What is remembered of a signal.
+#[derive(Clone, Copy, Debug)]
+struct State {
+    /// When it was last measured, in GPS milliseconds.
+    time: i64,
+    /// Its `locktime` then, in milliseconds.
+    lock: i64,
+    half_cycle_subtracted: bool,
+    /// A loss not yet reported on a phase.
+    pending: bool,
+}
+
+/// Every signal's state.
+#[derive(Debug, Default)]
+pub(crate) struct Tracker {
+    states: BTreeMap<(Satellite, Code), State>,
+}
+
+impl Tracker {
+    /// Takes a signal's measurement at an epoch, in GPS milliseconds.
+    /// Every epoch must be given, so that a loss between two kept ones
+    /// is seen; `kept` says this one's phase is to be written, and so
+    /// carries any loss since the last.
+    pub(crate) fn observe(
+        &mut self,
+        time: i64,
+        clock_reset: bool,
+        kept: bool,
+        (satellite, code): (Satellite, Code),
+        measurement: &Measurement,
+    ) -> Observation {
+        let lock = i64::from(measurement.lock_time.0);
+        let before = self.states.get(&(satellite, code));
+        let lost = before.is_none_or(|before| {
+            lock < before.lock
+                || lock < (time - before.time).min(LOCK_TIME_MOST)
+                || before.half_cycle_subtracted != measurement.half_cycle_subtracted
+                || before.pending
+        });
+        let usable = measurement.carrier_phase_valid
+            && measurement.half_cycle_valid
+            && measurement.carrier_phase_deviation <= PHASE_DEVIATION_MOST;
+        let slipped = lost || clock_reset || !measurement.half_cycle_valid;
+        self.states.insert(
+            (satellite, code),
+            State {
+                time,
+                lock,
+                half_cycle_subtracted: measurement.half_cycle_subtracted,
+                pending: slipped && !(usable && kept),
+            },
+        );
+        Observation {
+            satellite,
+            code,
+            pseudorange: measurement
+                .pseudorange_valid
+                .then(|| f64::from_bits(measurement.pseudorange.0)),
+            phase: usable.then(|| Phase {
+                cycles: f64::from_bits(measurement.carrier_phase.0),
+                slipped,
+            }),
+            doppler: f64::from(f32::from_bits(measurement.doppler.0)),
+            strength: measurement.signal.0,
+            channel: channel(measurement.frequency),
+        }
+    }
+}
+
+/// The GLONASS channel of a `freqId`, which is it plus 7.
+const fn channel(frequency: u8) -> i8 {
+    frequency.cast_signed().wrapping_sub(7)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::Tracker;
+    use crate::signal::identify;
+    use gps_types::units::{DecibelHertz, Milliseconds};
+    use ublox_ubx::message::SYSTEM_GPS;
+    use ublox_ubx::rxm::Measurement;
+    use ublox_ubx::units::{F32Bits, F64Bits};
+
+    /// A good GPS L1 C/A measurement of satellite 5.
+    pub(crate) fn measurement(lock: u16) -> Measurement {
+        Measurement {
+            pseudorange: F64Bits(21_707_706.836_f64.to_bits()),
+            carrier_phase: F64Bits(114_074_768.368_f64.to_bits()),
+            doppler: F32Bits((-860.941_f32).to_bits()),
+            system: SYSTEM_GPS,
+            id: 5,
+            signal_id: 0,
+            frequency: 0,
+            lock_time: Milliseconds(lock),
+            signal: DecibelHertz(45),
+            pseudorange_deviation: 4,
+            carrier_phase_deviation: 1,
+            doppler_deviation: 6,
+            pseudorange_valid: true,
+            carrier_phase_valid: true,
+            half_cycle_valid: true,
+            half_cycle_subtracted: false,
+        }
+    }
+
+    /// Feeds one signal an epoch a second, all kept but as `kept` says,
+    /// and gives each phase's `slipped`.
+    fn slips(epochs: &[(Measurement, bool)]) -> Vec<Option<bool>> {
+        let mut tracker = Tracker::default();
+        let signal = identify(SYSTEM_GPS, 5, 0).unwrap();
+        (0..)
+            .step_by(1000)
+            .zip(epochs)
+            .map(|(time, (measurement, kept))| {
+                tracker
+                    .observe(time, false, *kept, signal, measurement)
+                    .phase
+                    .map(|phase| phase.slipped)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn steady_lock_slips_only_at_its_start() {
+        let epochs = [0, 1000, 2000, 64_500, 64_500].map(|lock| (measurement(lock), true));
+        assert_eq!(
+            slips(&epochs),
+            [
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loss_in_a_dropped_epoch_reaches_the_next_kept() {
+        let epochs = [
+            (measurement(5000), true),
+            (measurement(200), false),
+            (measurement(1200), false),
+            (measurement(2200), true),
+            (measurement(3200), true),
+        ];
+        let slips = slips(&epochs);
+        assert_eq!(slips[3], Some(true));
+        assert_eq!(slips[4], Some(false));
+    }
+
+    #[test]
+    fn a_noisy_phase_is_dropped_but_not_a_slip() {
+        let noisy = Measurement {
+            carrier_phase_deviation: 6,
+            ..measurement(6000)
+        };
+        let epochs = [
+            (measurement(5000), true),
+            (noisy, true),
+            (measurement(7000), true),
+        ];
+        assert_eq!(slips(&epochs), [Some(true), None, Some(false)]);
+    }
+
+    #[test]
+    fn an_unresolved_half_cycle_is_dropped_and_then_a_slip() {
+        let unresolved = Measurement {
+            half_cycle_valid: false,
+            ..measurement(6000)
+        };
+        let epochs = [
+            (measurement(5000), true),
+            (unresolved, true),
+            (measurement(7000), true),
+        ];
+        assert_eq!(slips(&epochs), [Some(true), None, Some(true)]);
+    }
+
+    #[test]
+    fn a_change_of_half_cycle_is_a_slip() {
+        let subtracted = Measurement {
+            half_cycle_subtracted: true,
+            ..measurement(6000)
+        };
+        let epochs = [(measurement(5000), true), (subtracted, true)];
+        assert_eq!(slips(&epochs), [Some(true), Some(true)]);
+    }
+
+    #[test]
+    fn a_reacquired_signal_is_a_slip_even_with_a_longer_lock() {
+        let mut tracker = Tracker::default();
+        let signal = identify(SYSTEM_GPS, 5, 0).unwrap();
+        tracker.observe(0, false, true, signal, &measurement(1000));
+        let after = tracker.observe(20_000, false, true, signal, &measurement(5000));
+        assert!(after.phase.unwrap().slipped);
+    }
+}

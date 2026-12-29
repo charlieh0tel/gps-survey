@@ -1,0 +1,211 @@
+//! A survey's directory and its `survey.toml`.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use thiserror::Error;
+
+const SETTINGS_FILE: &str = "survey.toml";
+const RAW_DIRECTORY: &str = "raw";
+const CSRS_DIRECTORY: &str = "csrs";
+const RAW_EXTENSION: &str = "ubx";
+const RINEX_FILE: &str = "survey.obs";
+
+const TEMPLATE: &str = r#"# The survey's name in the RINEX file.
+marker = ""
+
+# Free text, for people.
+notes = ""
+
+# Your name and organization, if you want them in the RINEX file.
+observer = ""
+agency = ""
+
+# Earth-centered X, Y and Z in meters.  Only needed when the raw log has
+# no NAV-PVT messages to take it from.
+# approximate_position = [0.0, 0.0, 0.0]
+
+[antenna]
+# The exact IGS name, or CSRS-PPP applies no phase center correction:
+# https://geodesy.noaa.gov/ANTCAL/
+type = ""
+dome = "NONE"
+serial = ""
+# From the marker to the antenna reference point, in meters.  All zero
+# makes the result the antenna reference point's own position.
+height = 0.0
+east = 0.0
+north = 0.0
+"#;
+
+/// What went wrong with a survey directory.
+#[derive(Debug, Error)]
+pub(crate) enum SurveyError {
+    #[error("{}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{}: {source}", path.display())]
+    Settings {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+    #[error("{} exists already", .0.display())]
+    Exists(PathBuf),
+    #[error("no .{RAW_EXTENSION} files in {}", .0.display())]
+    NoLogs(PathBuf),
+}
+
+/// `survey.toml`: what the raw log cannot tell.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settings {
+    pub(crate) marker: String,
+    /// For people: read by nothing, but a known field.
+    #[serde(default, rename = "notes")]
+    pub(crate) _notes: String,
+    #[serde(default)]
+    pub(crate) observer: String,
+    #[serde(default)]
+    pub(crate) agency: String,
+    /// Earth-centered X, Y and Z, in meters.
+    pub(crate) approximate_position: Option<[f64; 3]>,
+    pub(crate) antenna: Antenna,
+}
+
+/// The antenna surveyed.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Antenna {
+    /// Its IGS name.
+    #[serde(rename = "type")]
+    pub(crate) model: String,
+    /// Its radome's IGS name, `NONE` for none.
+    pub(crate) dome: String,
+    #[serde(default)]
+    pub(crate) serial: String,
+    /// Up from the marker to the antenna reference point, in meters.
+    pub(crate) height: f64,
+    /// East, in meters.
+    #[serde(default)]
+    pub(crate) east: f64,
+    /// North, in meters.
+    #[serde(default)]
+    pub(crate) north: f64,
+}
+
+/// A survey's directory, its settings read.
+#[derive(Debug)]
+pub(crate) struct Survey {
+    directory: PathBuf,
+    pub(crate) settings: Settings,
+}
+
+impl Survey {
+    /// Makes a new survey directory and returns its settings file.
+    pub(crate) fn create(directory: &Path) -> Result<PathBuf, SurveyError> {
+        let settings = directory.join(SETTINGS_FILE);
+        if settings.exists() {
+            return Err(SurveyError::Exists(settings));
+        }
+        for path in [
+            directory.join(RAW_DIRECTORY),
+            directory.join(CSRS_DIRECTORY),
+        ] {
+            fs::create_dir_all(&path).map_err(|source| SurveyError::Io { path, source })?;
+        }
+        fs::write(&settings, TEMPLATE).map_err(|source| SurveyError::Io {
+            path: settings.clone(),
+            source,
+        })?;
+        Ok(settings)
+    }
+
+    pub(crate) fn open(directory: &Path) -> Result<Self, SurveyError> {
+        let path = directory.join(SETTINGS_FILE);
+        let text = fs::read_to_string(&path).map_err(|source| SurveyError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let settings = toml::from_str(&text).map_err(|source| SurveyError::Settings {
+            path,
+            source: Box::new(source),
+        })?;
+        Ok(Self {
+            directory: directory.to_owned(),
+            settings,
+        })
+    }
+
+    /// The raw logs, by name, which the time in it makes by time.
+    pub(crate) fn raw_logs(&self) -> Result<Vec<PathBuf>, SurveyError> {
+        let directory = self.directory.join(RAW_DIRECTORY);
+        let failed = |source| SurveyError::Io {
+            path: directory.clone(),
+            source,
+        };
+        let entries = fs::read_dir(&directory)
+            .map_err(failed)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        let mut logs: Vec<_> = entries
+            .into_iter()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == RAW_EXTENSION)
+            })
+            .collect();
+        logs.sort();
+        if logs.is_empty() {
+            return Err(SurveyError::NoLogs(directory));
+        }
+        Ok(logs)
+    }
+
+    pub(crate) fn rinex_path(&self) -> PathBuf {
+        self.directory.join(RINEX_FILE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settings, Survey, SurveyError, TEMPLATE};
+    use std::fs;
+
+    #[test]
+    fn the_template_is_read_back() {
+        let settings: Settings = toml::from_str(TEMPLATE).unwrap();
+        assert_eq!(settings.antenna.dome, "NONE");
+        assert!(settings.approximate_position.is_none());
+    }
+
+    #[test]
+    fn a_misspelled_setting_is_refused() {
+        assert!(toml::from_str::<Settings>(&format!("{TEMPLATE}heigth = 1.0\n")).is_err());
+    }
+
+    #[test]
+    fn a_new_survey_opens_and_is_not_overwritten() {
+        let directory = tempfile::tempdir().unwrap();
+        Survey::create(directory.path()).unwrap();
+        let survey = Survey::open(directory.path()).unwrap();
+        assert!(matches!(survey.raw_logs(), Err(SurveyError::NoLogs(_))));
+        assert!(matches!(
+            Survey::create(directory.path()),
+            Err(SurveyError::Exists(_))
+        ));
+    }
+
+    #[test]
+    fn logs_come_in_order_and_other_files_do_not() {
+        let directory = tempfile::tempdir().unwrap();
+        Survey::create(directory.path()).unwrap();
+        for name in ["b.ubx", "a.ubx", "run.log"] {
+            fs::write(directory.path().join("raw").join(name), "").unwrap();
+        }
+        let logs = Survey::open(directory.path()).unwrap().raw_logs().unwrap();
+        let names: Vec<_> = logs.iter().map(|path| path.file_name().unwrap()).collect();
+        assert_eq!(names, ["a.ubx", "b.ubx"]);
+    }
+}
