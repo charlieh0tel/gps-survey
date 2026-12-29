@@ -42,6 +42,7 @@ pub(crate) struct Report {
     gaps: usize,
     missing_seconds: f64,
     bad_frames: usize,
+    unsettled: usize,
     disordered: usize,
     clock_resets: usize,
     signals: BTreeMap<(System, Code), Quality>,
@@ -75,6 +76,7 @@ impl Report {
             gaps: gaps.clone().count(),
             missing_seconds: gaps.fold(0.0, |missing, step| missing + step - usual),
             bad_frames: log.bad_frames,
+            unsettled: log.unsettled,
             disordered: log.disordered,
             clock_resets: log.clock_resets,
             signals: qualities(&log.epochs),
@@ -127,6 +129,7 @@ impl Display for Report {
             "gaps          {}, {:.0} s",
             self.gaps, self.missing_seconds
         )?;
+        writeln!(f, "unsettled     {} epochs left out", self.unsettled)?;
         writeln!(f, "clock resets  {}", self.clock_resets)?;
         writeln!(f)?;
         writeln!(f, "signal  observations  phases  slips  mean C/N0")?;
@@ -209,7 +212,7 @@ fn satellites_on_two_bands(epoch: &Epoch, system: System) -> usize {
 mod tests {
     use super::Report;
     use crate::log::{Epoch, GpsTime, Log, Receiver};
-    use crate::signal::identify;
+    use crate::signal::{GPS_L1_CA, GPS_L2_CL, identify};
     use crate::track::{Observation, Phase};
     use ublox_ubx::message::SYSTEM_GPS;
 
@@ -221,7 +224,7 @@ mod tests {
             .map(|index| Epoch {
                 time: GpsTime::new(2451, f64::from(index) * 30.0),
                 observations: (1..=count)
-                    .flat_map(|number| [0, 3].map(|signal| (number, signal)))
+                    .flat_map(|number| [GPS_L1_CA, GPS_L2_CL].map(|signal| (number, signal)))
                     .map(|(number, signal)| {
                         let (satellite, code) = identify(SYSTEM_GPS, number, signal).unwrap();
                         Observation {

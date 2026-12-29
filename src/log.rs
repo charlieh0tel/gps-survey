@@ -3,10 +3,9 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::string::String;
 
 use jiff::ToSpan;
-use jiff::civil::{DateTime, date};
+use jiff::civil::{Date, DateTime, date};
 use thiserror::Error;
 use ublox_ubx::frame::Deframer;
 use ublox_ubx::message::Message;
@@ -22,7 +21,7 @@ use crate::track::{Observation, Tracker};
 pub(crate) const INTERVAL: i64 = 30;
 
 /// Room for an RXM-RAWX of 255 measurements.
-const PAYLOAD_MOST: usize = 8192;
+pub(crate) const PAYLOAD_MOST: usize = 8192;
 
 const CHUNK: usize = 1 << 16;
 
@@ -35,6 +34,9 @@ const SECONDS_PER_WEEK: i64 = 604_800;
 pub(crate) struct GpsTime(i64);
 
 impl GpsTime {
+    /// The date GPS time counts from.
+    const START: Date = date(1980, 1, 6);
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a time of week in nanoseconds is under 2^50"
@@ -59,7 +61,7 @@ impl GpsTime {
 
     /// The calendar date and time, still of GPS time.
     pub(crate) fn civil(self) -> DateTime {
-        date(1980, 1, 6).at(0, 0, 0, 0) + self.0.nanoseconds()
+        Self::START.at(0, 0, 0, 0) + self.0.nanoseconds()
     }
 }
 
@@ -117,6 +119,8 @@ pub(crate) struct Log {
     pub(crate) epochs: Vec<Epoch>,
     /// Frames that failed their checks.
     pub(crate) bad_frames: usize,
+    /// Epochs left out because the receiver did not yet know the time.
+    pub(crate) unsettled: usize,
     /// Epochs left out for not being later than the one before.
     pub(crate) disordered: usize,
     /// Epochs at which the receiver reset its clock.
@@ -198,6 +202,12 @@ impl Reader {
     }
 
     fn take_epoch(&mut self, raw: &RxmRawx<'_>) {
+        // After a start or a change of signals an F9T counts from week 0,
+        // then guesses.  Its time is right once it has the leap seconds.
+        if !raw.header.leap_seconds_known {
+            self.log.unsettled += 1;
+            return;
+        }
         let time = GpsTime::new(
             raw.header.week,
             f64::from_bits(raw.header.receiver_time_of_week.0),
@@ -276,6 +286,7 @@ mod tests {
         payload[..8].copy_from_slice(&time_of_week.to_le_bytes());
         payload[8..10].copy_from_slice(&2450_u16.to_le_bytes());
         payload[11] = 1;
+        payload[12] = 1;
         payload[13] = 1;
         payload[16..24].copy_from_slice(&2.2e7_f64.to_le_bytes());
         payload[24..32].copy_from_slice(&1.1e8_f64.to_le_bytes());
@@ -340,6 +351,16 @@ mod tests {
     fn an_epoch_not_later_is_left_out() {
         let log = read(&[raw(60.0, 0), raw(60.0, 0), raw(30.0, 0)].concat()).unwrap();
         assert_eq!((log.epochs.len(), log.disordered), (1, 2));
+    }
+
+    #[test]
+    fn an_epoch_before_the_time_is_known_is_left_out() {
+        let mut early = raw(30.0, 0);
+        early.truncate(early.len() - 2);
+        early[6 + 12] = 0;
+        let early = frame(RXM_RAWX, &early[6..]);
+        let log = read(&[early, raw(60.0, 0)].concat()).unwrap();
+        assert_eq!((log.unsettled, log.times.len()), (1, 1));
     }
 
     #[test]

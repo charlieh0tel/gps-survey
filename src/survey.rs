@@ -11,7 +11,8 @@ const SETTINGS_FILE: &str = "survey.toml";
 const RAW_DIRECTORY: &str = "raw";
 const CSRS_DIRECTORY: &str = "csrs";
 const RAW_EXTENSION: &str = "ubx";
-const RINEX_FILE: &str = "survey.obs";
+const RINEX_STEM: &str = "survey";
+const YEARS_PER_CENTURY: i16 = 100;
 
 const TEMPLATE: &str = r#"# The survey's name in the RINEX file.
 marker = ""
@@ -163,8 +164,20 @@ impl Survey {
         Ok(logs)
     }
 
-    pub(crate) fn rinex_path(&self) -> PathBuf {
-        self.directory.join(RINEX_FILE)
+    /// Where to put a raw log started at `start`, a UTC time as names
+    /// have it.
+    pub(crate) fn raw_log_path(&self, start: &str) -> PathBuf {
+        self.directory
+            .join(RAW_DIRECTORY)
+            .join(start)
+            .with_extension(RAW_EXTENSION)
+    }
+
+    /// Where to put the RINEX file of data from `year`.  CSRS-PPP refuses
+    /// an observation file not named `.yyO`.
+    pub(crate) fn rinex_path(&self, year: i16) -> PathBuf {
+        let year = year % YEARS_PER_CENTURY;
+        self.directory.join(format!("{RINEX_STEM}.{year:02}O"))
     }
 }
 
@@ -172,6 +185,7 @@ impl Survey {
 mod tests {
     use super::{Settings, Survey, SurveyError, TEMPLATE};
     use std::fs;
+    use std::path::Path;
 
     #[test]
     fn the_template_is_read_back() {
@@ -195,6 +209,17 @@ mod tests {
             Survey::create(directory.path()),
             Err(SurveyError::Exists(_))
         ));
+    }
+
+    #[test]
+    fn the_rinex_file_is_named_for_its_year() {
+        let survey = Survey {
+            directory: "roof".into(),
+            settings: Settings::default(),
+        };
+        for (year, path) in [(2026, "roof/survey.26O"), (2101, "roof/survey.01O")] {
+            assert_eq!(survey.rinex_path(year), Path::new(path));
+        }
     }
 
     #[test]

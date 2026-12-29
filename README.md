@@ -1,18 +1,24 @@
 # gps-survey
 
-Surveys a fixed GNSS antenna by way of NRCan's CSRS-PPP service: checks
-a u-blox receiver's raw log and makes the RINEX file the service takes.
+Surveys a fixed GNSS antenna by way of NRCan's CSRS-PPP service: records
+a u-blox receiver's raw data, checks it, and makes the RINEX file the
+service takes.
 See `DESIGN.md` for why it is as it is and what is not done yet.
 
     gps-survey init roof          # makes roof/survey.toml: fill it in
-    cp *.ubx roof/raw/            # logs with RXM-RAWX and MON-VER
+    gps-survey capture roof --device /dev/ttyACM0 --bands l1l2
     gps-survey check roof         # is it worth submitting?
-    gps-survey rinex roof         # writes roof/survey.obs
+    gps-survey rinex roof         # writes roof/survey.26O
 
-Upload `survey.obs` to CSRS-PPP as static, in ITRF, and keep what comes
+Upload `survey.26O` to CSRS-PPP as static, in ITRF, and keep what comes
 back in `roof/csrs/`.  The service needs an account.
 
-The logs need `NAV-PVT` too, or `approximate_position` set in
+`capture` records 24 h unless `--hours` says otherwise, sets the receiver
+up in RAM only, and takes u-blox F9 receivers over USB.  Do not use it
+on a receiver that serves time.
+
+Logs made otherwise go in `roof/raw/` as `.ubx` files.  They need
+`RXM-RAWX`, `MON-VER`, and `NAV-PVT` or else `approximate_position` set in
 `survey.toml`.
 
 License: GPL-3.0-only.

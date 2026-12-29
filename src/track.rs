@@ -11,6 +11,9 @@ use crate::signal::{Code, Satellite};
 /// keeping.  RTKLIB's convbin has the same limit.
 const PHASE_DEVIATION_MOST: u8 = 5;
 
+/// What a GLONASS `freqId` is over its frequency channel.
+const CHANNEL_OFFSET: i8 = 7;
+
 /// Where `locktime` stops counting, in milliseconds.
 const LOCK_TIME_MOST: i64 = 64_500;
 
@@ -109,15 +112,15 @@ impl Tracker {
     }
 }
 
-/// The GLONASS channel of a `freqId`, which is it plus 7.
+/// The GLONASS channel of a `freqId`.
 const fn channel(frequency: u8) -> i8 {
-    frequency.cast_signed().wrapping_sub(7)
+    frequency.cast_signed().wrapping_sub(CHANNEL_OFFSET)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::Tracker;
-    use crate::signal::identify;
+    use crate::signal::{GPS_L1_CA, identify};
     use gps_types::units::{DecibelHertz, Milliseconds};
     use ublox_ubx::message::SYSTEM_GPS;
     use ublox_ubx::rxm::Measurement;
@@ -131,7 +134,7 @@ pub(crate) mod tests {
             doppler: F32Bits((-860.941_f32).to_bits()),
             system: SYSTEM_GPS,
             id: 5,
-            signal_id: 0,
+            signal_id: GPS_L1_CA,
             frequency: 0,
             lock_time: Milliseconds(lock),
             signal: DecibelHertz(45),
@@ -149,7 +152,7 @@ pub(crate) mod tests {
     /// and gives each phase's `slipped`.
     fn slips(epochs: &[(Measurement, bool)]) -> Vec<Option<bool>> {
         let mut tracker = Tracker::default();
-        let signal = identify(SYSTEM_GPS, 5, 0).unwrap();
+        let signal = identify(SYSTEM_GPS, 5, GPS_L1_CA).unwrap();
         (0..)
             .step_by(1000)
             .zip(epochs)
@@ -232,7 +235,7 @@ pub(crate) mod tests {
     #[test]
     fn a_reacquired_signal_is_a_slip_even_with_a_longer_lock() {
         let mut tracker = Tracker::default();
-        let signal = identify(SYSTEM_GPS, 5, 0).unwrap();
+        let signal = identify(SYSTEM_GPS, 5, GPS_L1_CA).unwrap();
         tracker.observe(0, false, true, signal, &measurement(1000));
         let after = tracker.observe(20_000, false, true, signal, &measurement(5000));
         assert!(after.phase.unwrap().slipped);

@@ -1,7 +1,7 @@
 # gps-survey design
 
-Status, 2026-12-29: `init`, `check` and `rinex` work.  `capture` and
-`import` are not written.
+Status, 2026-12-29: `init`, `capture`, `check` and `rinex` work, `capture`
+on an F9 over USB only.  `import` is not written.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
@@ -11,7 +11,7 @@ The positions are for timing receivers in position hold.
 
 | Topic | Decision |
 | --- | --- |
-| Accuracy | About 30 cm (1 ns at most).  Better where the antenna allows. |
+| Accuracy | As close as each antenna allows: centimeters.  30 cm (1 ns) is the most to accept, not the aim. |
 | Receivers | ZED-F9T first, on the ANN-MB2; then NEO/LEA-M8T for L1 antennas. |
 | Connection | USB or serial on the local host.  The tool owns the port. |
 | Language | Rust, on `gps-wire` for UBX. |
@@ -25,8 +25,10 @@ The positions are for timing receivers in position hold.
     capture -> check -> rinex -> (upload by hand) -> import
 
 - `capture`: identify the receiver (`MON-VER`), configure it in RAM
-  only, log every byte received to `.ubx`.  Resumes into a new file
-  after an interruption.  Default 24 h at 1 Hz.
+  only, log every byte received to `.ubx`.  Settings already right are
+  not sent again.  After a failure of the port, or 10 s of silence, it
+  sets the receiver up again and starts a new file.  Default 24 h at
+  1 Hz.
 - `check`: duration, gaps, satellites per epoch, C/N0, cycle slips,
   signals present.  Says whether the session is worth submitting.
 - `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
@@ -37,7 +39,7 @@ Survey directory:
 
     survey.toml    antenna, dome, ARP height, marker, receiver, notes
     raw/*.ubx      the archive; everything else can be made again
-    survey.obs     sent to CSRS-PPP
+    survey.26O     sent to CSRS-PPP
     csrs/          files returned, untouched
     result.json    position, sigmas, frame, epoch, products used
 
@@ -52,6 +54,7 @@ v3 tutorial PDFs, read 2026-12-29.
   E1/E5a.  Single-frequency data is processed without.
 - Galileo needs Rapid products (17-18 h after the day ends) or Final
   (12-15 days after the week ends).
+- The form takes up to 300 MB, named `.yyO` or in an archive.
 - An antenna is calibrated only if the header has its exact IGS/NGS
   name.  Otherwise no phase center correction is applied, and NRCan
   says to use the height with caution.
@@ -68,19 +71,39 @@ What each F9T gives CSRS-PPP (bands: integration manual UBX-21040375):
 | Antenna | Bands | Calibration | Receiver |
 | --- | --- | --- | --- |
 | u-blox ANN-MB2 | L1, L2, L5 | none in IGS or NGS files | any F9T; M8T for L1 only |
-| NovAtel Pinwheel, model unknown | depends on model | several NOV701, 702 and 703 types | by model |
-| Third, unknown | | | |
+| NovAtel Pinwheel, model unknown | to be measured | NOV600, 701, 702 and 703 types | by bands |
+| Taoglas, model unknown | to be measured | none found in IGS or NGS files | by bands |
 
 Calibrations looked up in `igs20.atx` and `ngs20.atx`, 2026-12-29.
 
 ANN-MB2 (data sheet UBXDOC-963802114-12775 R03):
 
 - Phase center 9.10 mm above the ARP at L1, 6.99 at L2, 6.37 at L5, on a
-  120 mm ground plane.  Uncorrected, that is about 1 cm of height: far
-  inside 30 cm, so the missing calibration does not matter.
+  120 mm ground plane.  Uncorrected, that is about 1.2 cm of height on two
+  bands.  Correct it from these figures, and say so in the result.
 - L1 band is specified to 1602 MHz and GLONASS L1 runs to about 1606, so
   GLONASS may be weaker.
 - 3 to 5 V bias, 15 mA; 5 m of RG-174 attached.
+
+NovAtel Pinwheel: find the model if at all possible.
+
+- The L1 phase centers of the calibrated 600, 701, 702 and 703 types
+  are 62 to 74 mm above the ARP, so a wrong one of them costs about
+  1 cm of height, and none at all about 7 cm.
+- The F9T tells the bands, connected directly: no L2C means a 701; L2C
+  but no L5, a 600 or 702; both, a 703 (or a 704X, not calibrated).
+- Name the nearest calibrated type in `survey.toml`, and say in its
+  `notes` that it is a guess.
+
+## L1 antennas
+
+CSRS-PPP cannot fix ambiguities on L1 alone, so an L1 antenna sent to it
+directly gets a worse position.  Proposed instead: survey the ANN-MB2 by
+CSRS-PPP, then record it and the L1 antenna at the same time, and solve
+the short baseline between them on L1 carrier phase (RTKLIB's
+`rnx2rtkp`).  Over tens of meters most errors cancel, so centimeters are
+within reach.  All the antennas are within a
+few meters.  Needs two receivers at once.  Not tried yet.
 
 ## First receiver
 
@@ -102,6 +125,10 @@ this module: 5 to 6 GPS satellites had both signals in the trial.
 
 Changing `CFG-SIGNAL` resets the GNSS subsystem: wait for the
 acknowledgment and then 0.5 s (TIM 2.25 interface description, 5.9.19).
+
+After such a reset the F9T sent epochs of week 0, then ones up to tens
+of milliseconds off, for 19 and 29 s.  `RXM-RAWX` has its `leapSec` bit
+clear until the time is right, so epochs without it are left out.
 
 ## Height
 
@@ -146,17 +173,17 @@ committed: the tests make their own data.
 
 ## gps-wire
 
-`ublox-ubx` 0.3.0 has what the F9T needs: `sigId` in `RXM-RAWX`,
+`ublox-ubx` 0.3.1 has what the F9T needs: `sigId` in `RXM-RAWX`,
 `MON-VER`, and `CFG-VALSET` / `CFG-VALGET`.  It is GPL-3.0-only.
 
 Checked on a 55 minute F9T log, 2026-12-29: its pseudoranges and phases
-agree with `convbin`'s RINEX to the last digit written.  Its `CFG-VALSET` encoder is not yet tried on a receiver.
+agree with `convbin`'s RINEX to the last digit written.  Its `CFG-VALSET` and
+`CFG-VALGET` work on the F9T: `capture` reads every setting back.
 
 ## Open
 
-- Models of the NovAtel and the third antenna.
+- Bands of the NovAtel and the Taoglas.
 - The geoid model for mean sea level height, and what each timing
   receiver expects.
-- CSRS-PPP limits on RINEX version, file size and duration: behind the
-  sign-in page.
+- CSRS-PPP limits on RINEX version and duration: not on its form.
 - Format of the CSRS files to import: settle from the first real result.

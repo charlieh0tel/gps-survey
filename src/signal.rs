@@ -4,6 +4,21 @@ use std::fmt::{Display, Formatter, Result};
 
 use ublox_ubx::message::{SYSTEM_GALILEO, SYSTEM_GLONASS, SYSTEM_GPS};
 
+/// `sigId` of each signal taken: F9 TIM 2.25 interface description, table
+/// 4 (pp. 16-17); GLONASS, which that firmware lacks, from TIM 2.20's.
+pub(crate) const GPS_L1_CA: u8 = 0;
+pub(crate) const GPS_L2_CL: u8 = 3;
+const GPS_L2_CM: u8 = 4;
+pub(crate) const GLONASS_L1_OF: u8 = 0;
+const GLONASS_L2_OF: u8 = 2;
+const GALILEO_E1_C: u8 = 0;
+const GALILEO_E5A_Q: u8 = 4;
+
+/// The highest satellite number RINEX has for each system.
+const GPS_SATELLITES: u8 = 32;
+const GLONASS_SATELLITES: u8 = 32;
+const GALILEO_SATELLITES: u8 = 36;
+
 /// A satellite system, in the order RINEX lists them here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum System {
@@ -25,9 +40,9 @@ impl System {
     /// unidentified one: UBX gives such a GLONASS satellite 255.
     const fn satellites(self) -> u8 {
         match self {
-            Self::Gps => 32,
-            Self::Glonass => 32,
-            Self::Galileo => 36,
+            Self::Gps => GPS_SATELLITES,
+            Self::Glonass => GLONASS_SATELLITES,
+            Self::Galileo => GALILEO_SATELLITES,
         }
     }
 }
@@ -61,18 +76,16 @@ impl Display for Code {
 /// Names a UBX measurement's satellite and signal; `None` for one that
 /// CSRS-PPP does not take.
 ///
-/// `sigId` is from the F9 TIM 2.25 interface description, table 4 (pp.
-/// 16-17); GLONASS, which that firmware lacks, from TIM 2.20's.  What
-/// CSRS-PPP takes is NRCan's list of signals for v5.
+/// What it takes is NRCan's list of signals for v5.
 pub(crate) const fn identify(system: u8, number: u8, signal: u8) -> Option<(Satellite, Code)> {
     let (system, band, attribute) = match (system, signal) {
-        (SYSTEM_GPS, 0) => (System::Gps, '1', 'C'),
-        (SYSTEM_GPS, 3) => (System::Gps, '2', 'L'),
-        (SYSTEM_GPS, 4) => (System::Gps, '2', 'S'),
-        (SYSTEM_GLONASS, 0) => (System::Glonass, '1', 'C'),
-        (SYSTEM_GLONASS, 2) => (System::Glonass, '2', 'C'),
-        (SYSTEM_GALILEO, 0) => (System::Galileo, '1', 'C'),
-        (SYSTEM_GALILEO, 4) => (System::Galileo, '5', 'Q'),
+        (SYSTEM_GPS, GPS_L1_CA) => (System::Gps, '1', 'C'),
+        (SYSTEM_GPS, GPS_L2_CL) => (System::Gps, '2', 'L'),
+        (SYSTEM_GPS, GPS_L2_CM) => (System::Gps, '2', 'S'),
+        (SYSTEM_GLONASS, GLONASS_L1_OF) => (System::Glonass, '1', 'C'),
+        (SYSTEM_GLONASS, GLONASS_L2_OF) => (System::Glonass, '2', 'C'),
+        (SYSTEM_GALILEO, GALILEO_E1_C) => (System::Galileo, '1', 'C'),
+        (SYSTEM_GALILEO, GALILEO_E5A_Q) => (System::Galileo, '5', 'Q'),
         _ => return None,
     };
     if number == 0 || number > system.satellites() {

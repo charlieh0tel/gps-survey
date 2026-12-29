@@ -16,6 +16,19 @@ use crate::track::{Observation, Phase};
 /// A header line's columns before its label.
 const CONTENT_WIDTH: usize = 60;
 
+/// The columns of a header's text fields, and of its widest.
+const NAME_WIDTH: usize = 20;
+const AGENCY_WIDTH: usize = 40;
+const ANTENNA_WIDTH: usize = 16;
+const DOME_WIDTH: usize = 4;
+
+/// The columns of an observation's value, and with its two flags.
+const VALUE_WIDTH: usize = 14;
+const FIELD_WIDTH: usize = VALUE_WIDTH + 2;
+
+/// Pseudorange, phase, Doppler and strength.
+const FIELDS_PER_SIGNAL: usize = 4;
+
 /// The loss of lock indicator's bit 0: lock was lost, or may have been.
 const LOCK_LOST: char = '1';
 
@@ -81,6 +94,11 @@ impl Header {
         Ok(header)
     }
 
+    /// The year of the first epoch.
+    pub(crate) fn year(&self) -> i16 {
+        self.first.civil().year()
+    }
+
     /// Checks that every text fits its columns, for a cut antenna name
     /// would be another antenna's.
     fn check(&self) -> Result<(), RinexError> {
@@ -97,14 +115,14 @@ impl Header {
             }
         }
         for (name, most, value) in [
-            ("marker", 60, marker),
-            ("observer", 20, observer),
-            ("agency", 40, agency),
-            ("antenna.type", 16, &antenna.model),
-            ("antenna.dome", 4, &antenna.dome),
-            ("antenna.serial", 20, &antenna.serial),
-            ("the receiver's model", 20, &self.receiver),
-            ("the receiver's firmware", 20, &self.firmware),
+            ("marker", CONTENT_WIDTH, marker),
+            ("observer", NAME_WIDTH, observer),
+            ("agency", AGENCY_WIDTH, agency),
+            ("antenna.type", ANTENNA_WIDTH, &antenna.model),
+            ("antenna.dome", DOME_WIDTH, &antenna.dome),
+            ("antenna.serial", NAME_WIDTH, &antenna.serial),
+            ("the receiver's model", NAME_WIDTH, &self.receiver),
+            ("the receiver's firmware", NAME_WIDTH, &self.firmware),
         ] {
             let printable = value.chars().all(|c| c == ' ' || c.is_ascii_graphic());
             if value.len() > most || !printable {
@@ -134,7 +152,7 @@ impl Header {
 
         line(
             &format!(
-                "{:>9}{:11}{:<20}{:<20}",
+                "{:>9}{:11}{:<NAME_WIDTH$}{:<NAME_WIDTH$}",
                 "3.04",
                 "",
                 "OBSERVATION DATA",
@@ -144,7 +162,7 @@ impl Header {
         )?;
         line(
             &format!(
-                "{:<20}{:<20}{} UTC",
+                "{:<NAME_WIDTH$}{:<NAME_WIDTH$}{} UTC",
                 concat!("gps-survey ", env!("CARGO_PKG_VERSION")),
                 "",
                 self.created.strftime("%Y%m%d %H%M%S")
@@ -152,14 +170,20 @@ impl Header {
             "PGM / RUN BY / DATE",
         )?;
         line(marker, "MARKER NAME")?;
-        line(&format!("{observer:<20}{agency}"), "OBSERVER / AGENCY")?;
         line(
-            &format!("{:<20}{:<20}{}", "", self.receiver, self.firmware),
+            &format!("{observer:<NAME_WIDTH$}{agency}"),
+            "OBSERVER / AGENCY",
+        )?;
+        line(
+            &format!(
+                "{:<NAME_WIDTH$}{:<NAME_WIDTH$}{}",
+                "", self.receiver, self.firmware
+            ),
             "REC # / TYPE / VERS",
         )?;
         line(
             &format!(
-                "{:<20}{:<16}{:>4}",
+                "{:<NAME_WIDTH$}{:<ANTENNA_WIDTH$}{:>DOME_WIDTH$}",
                 antenna.serial, antenna.model, antenna.dome
             ),
             "ANT # / TYPE",
@@ -178,7 +202,11 @@ impl Header {
                 .map(|code| format!(" C{code} L{code} D{code} S{code}"))
                 .collect();
             line(
-                &format!("{}  {:3}{types}", system.letter(), 4 * codes.len()),
+                &format!(
+                    "{}  {:3}{types}",
+                    system.letter(),
+                    FIELDS_PER_SIGNAL * codes.len()
+                ),
                 "SYS / # / OBS TYPES",
             )?;
         }
@@ -259,7 +287,7 @@ fn write_epoch(out: &mut impl Write, header: &Header, epoch: &Epoch) -> io::Resu
             .map(|code| {
                 usable(epoch)
                     .find(|seen| seen.satellite == satellite && seen.code == *code)
-                    .map_or_else(|| " ".repeat(4 * 16), columns)
+                    .map_or_else(|| " ".repeat(FIELDS_PER_SIGNAL * FIELD_WIDTH), columns)
             })
             .collect();
         writeln!(out, "{}", format!("{satellite}{columns}").trim_end())?;
@@ -278,7 +306,10 @@ fn usable(epoch: &Epoch) -> impl Iterator<Item = &Observation> {
 /// A signal's pseudorange, phase, Doppler and strength.
 fn columns(seen: &Observation) -> String {
     let field = |value: Option<f64>, lost: bool| {
-        let value = value.map_or_else(|| " ".repeat(14), |value| format!("{value:14.3}"));
+        let value = value.map_or_else(
+            || " ".repeat(VALUE_WIDTH),
+            |value| format!("{value:VALUE_WIDTH$.3}"),
+        );
         format!("{value}{} ", if lost { LOCK_LOST } else { ' ' })
     };
     [
@@ -343,7 +374,7 @@ fn observation_time(time: GpsTime) -> String {
 mod tests {
     use super::{Header, RinexError, write};
     use crate::log::{Epoch, GpsTime, Log, Receiver};
-    use crate::signal::identify;
+    use crate::signal::{GLONASS_L1_OF, GPS_L1_CA, GPS_L2_CL, identify};
     use crate::survey::{Antenna, Settings};
     use crate::track::{Observation, Phase};
     use jiff::civil::date;
@@ -392,14 +423,14 @@ mod tests {
                 Epoch {
                     time: GpsTime::new(2451, 172_799.993),
                     observations: vec![
-                        seen(SYSTEM_GPS, 5, 0, phase(true)),
-                        seen(SYSTEM_GPS, 5, 3, phase(false)),
-                        seen(SYSTEM_GPS, 7, 3, None),
+                        seen(SYSTEM_GPS, 5, GPS_L1_CA, phase(true)),
+                        seen(SYSTEM_GPS, 5, GPS_L2_CL, phase(false)),
+                        seen(SYSTEM_GPS, 7, GPS_L2_CL, None),
                     ],
                 },
                 Epoch {
                     time: GpsTime::new(2451, 172_830.0),
-                    observations: vec![seen(SYSTEM_GLONASS, 4, 0, phase(false))],
+                    observations: vec![seen(SYSTEM_GLONASS, 4, GLONASS_L1_OF, phase(false))],
                 },
             ],
             ..Log::default()
