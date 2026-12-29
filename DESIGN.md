@@ -1,0 +1,149 @@
+# gps-survey design
+
+Status: sketch, 2026-12-29.  No code yet.
+
+Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
+NRCan's CSRS-PPP service takes, and imports the position it returns.
+The positions are for timing receivers in position hold.
+
+## Decisions
+
+| Topic | Decision |
+| --- | --- |
+| Accuracy | About 30 cm (1 ns at most).  Better where the antenna allows. |
+| Receivers | ZED-F9T first, on the ANN-MB2; then NEO/LEA-M8T for L1 antennas. |
+| Connection | USB or serial on the local host.  The tool owns the port. |
+| Language | Rust, on `gps-wire` for UBX. |
+| Submission | By hand, in a browser.  The tool prepares and imports. |
+| Output | Printed report and JSON.  Never writes to a timing receiver. |
+| Storage | One directory per survey. |
+| RINEX | Own small writer, checked against `convbin`. |
+
+## Flow
+
+    capture -> check -> rinex -> (upload by hand) -> import
+
+- `capture`: identify the receiver (`MON-VER`), configure it in RAM
+  only, log every byte received to `.ubx`.  Resumes into a new file
+  after an interruption.  Default 24 h at 1 Hz.
+- `check`: duration, gaps, satellites per epoch, C/N0, cycle slips,
+  signals present.  Says whether the session is worth submitting.
+- `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
+  slip in a dropped epoch is carried to the next one kept.
+- `import`: read the returned CSRS files; write `result.json`.
+
+Survey directory:
+
+    survey.toml    antenna, dome, ARP height, marker, receiver, notes
+    raw/*.ubx      the archive; everything else can be made again
+    *.obs          sent to CSRS-PPP
+    csrs/          files returned, untouched
+    result.json    position, sigmas, frame, epoch, products used
+
+## CSRS-PPP constraints
+
+From NRCan's `ppp-info` and `ppp-update` pages and its v5 antenna and
+v3 tutorial PDFs, read 2026-12-29.
+
+- Signals: GPS L1 and L2, GLONASS L1 and L2, Galileo E1 and E5a.  GPS
+  L5, Galileo E5b and BeiDou are not listed.
+- Ambiguities are fixed only with dual-frequency GPS L1/L2 or Galileo
+  E1/E5a.  Single-frequency data is processed without.
+- Galileo needs Rapid products (17-18 h after the day ends) or Final
+  (12-15 days after the week ends).
+- An antenna is calibrated only if the header has its exact IGS/NGS
+  name.  Otherwise no phase center correction is applied, and NRCan
+  says to use the height with caution.
+
+What each F9T gives CSRS-PPP (bands: integration manual UBX-21040375):
+
+| Variant | Second band | Dual-frequency for CSRS-PPP |
+| --- | --- | --- |
+| -00B | L2C, E5b | GPS |
+| -10B, or -20B in L1/L5 | L5, E5a | Galileo only |
+
+## Antennas
+
+| Antenna | Bands | Calibration | Receiver |
+| --- | --- | --- | --- |
+| u-blox ANN-MB2 | L1, L2, L5 | none in IGS or NGS files | any F9T; M8T for L1 only |
+| NovAtel Pinwheel, model unknown | depends on model | several NOV701, 702 and 703 types | by model |
+| Third, unknown | | | |
+
+Calibrations looked up in `igs20.atx` and `ngs20.atx`, 2026-12-29.
+
+ANN-MB2 (data sheet UBXDOC-963802114-12775 R03):
+
+- Phase center 9.10 mm above the ARP at L1, 6.99 at L2, 6.37 at L5, on a
+  120 mm ground plane.  Uncorrected, that is about 1 cm of height: far
+  inside 30 cm, so the missing calibration does not matter.
+- L1 band is specified to 1602 MHz and GLONASS L1 runs to about 1606, so
+  GLONASS may be weaker.
+- 3 to 5 V bias, 15 mA; 5 m of RG-174 attached.
+
+## First receiver
+
+ZED-F9T-20B, firmware TIM 2.25, protocol 29.25 (polled 2026-12-29).  It
+had the factory signals: GPS L1 C/A, Galileo E1 and E5a, BeiDou, QZSS.
+Raw messages were off.  The -20B has no GLONASS.
+
+Two signal sets are of use to CSRS-PPP:
+
+| Set | Dual-frequency | Products needed |
+| --- | --- | --- |
+| L1 + L5 (factory) | Galileo E1/E5a | Rapid or Final |
+| L1 + L2 | GPS L1/L2C | Ultra-rapid or better |
+
+Plan: 24 h of each on the ANN-MB2 without moving it.  The two results
+rest on different constellations, so their agreement is the check on
+the whole chain.  The L1 + L2 set is not yet tried on this module.
+
+Changing `CFG-SIGNAL` resets the GNSS subsystem: wait for the
+acknowledgment and then 0.5 s (TIM 2.25 interface description, 5.9.19).
+
+## Height
+
+The positions go to various timing receivers, so `result.json` gives
+ellipsoidal height and ECEF as the primary values.  Mean sea level
+height is given only with the geoid model it came from named.
+
+## RINEX writer
+
+The `rinex` crate 0.24.0 was tried on a two-epoch GPS and GLONASS file.
+Observation lines were right, but the `GLONASS SLOT / FRQ #` line lost
+its label and ran into `END OF HEADER`.  The crate still read its own
+file back, so a round trip through it proves nothing.  It also wrote no
+`SYS / PHASE SHIFT` or `GLONASS COD/PHS/BIS` line.
+
+We need one file type and few signals, so we write our
+own, tested against `convbin` on a recorded log.
+
+## Risks
+
+- Single-frequency accuracy is unproven here: NRCan's page gives no
+  figure.  Survey one antenna on two days before relying on 30 cm.
+- Wrong half-cycle handling corrupts phase without any error: write
+  phase only when `trkStat` says it is valid.
+- Height datum.  CSRS-PPP gives ellipsoidal height; a timing receiver
+  may want mean sea level by its own geoid model.  A 1 m mistake is
+  about 3 ns, more than the whole error budget.
+- A result belongs to one antenna in one place.  Moving it voids it.
+- The survey receiver must not be one that serves time.
+
+## Work in gps-wire
+
+- `MON-VER`: done (fb4a26b).
+- `sigId` in `RXM-RAWX`: needed for the F9T.  Breaking, 0.3.0.
+- `CFG-VALSET` / `CFG-VALGET`: needed for the F9T.  The TIM 2.20 and
+  2.25 interface descriptions are in its `incoming/`.
+
+## Open
+
+- Models of the NovAtel and the third antenna.
+- gps-wire 0.3.0: the owner is taking it up there.  It gates decoding
+  F9T logs, not recording them.
+- The geoid model for mean sea level height, and what each timing
+  receiver expects.
+- CSRS-PPP limits on RINEX version, file size and duration: behind the
+  sign-in page.
+- Format of the CSRS files to import: settle from the first real result.
