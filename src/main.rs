@@ -45,7 +45,7 @@ enum Command {
         /// Which pair, for a receiver with two bands.
         #[arg(long, value_enum)]
         bands: Option<Bands>,
-        #[arg(long, default_value_t = 24.0, value_parser = capture::parse_hours)]
+        #[arg(long, default_value_t = capture::HOURS_USUAL, value_parser = capture::parse_hours)]
         hours: f64,
     },
     /// Report whether the raw logs are worth submitting.

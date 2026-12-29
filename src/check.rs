@@ -3,10 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::log::{Epoch, Log};
+use crate::log::{Epoch, Log, SECONDS_PER_HOUR};
 use crate::signal::{Code, Satellite, System};
-
-const SECONDS_PER_HOUR: f64 = 3600.0;
 
 /// NRCan gives a few centimeters at an hour, and its best from a day.
 const HOURS_LEAST: f64 = 1.0;

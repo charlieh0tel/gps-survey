@@ -13,6 +13,8 @@ use crate::signal::{Code, Satellite, System};
 use crate::survey::Settings;
 use crate::track::{Observation, Phase};
 
+const NANOSECONDS_PER_SECOND: f64 = 1e9;
+
 /// A header line's columns before its label.
 const CONTENT_WIDTH: usize = 60;
 
@@ -354,7 +356,7 @@ fn is_reference(system: System, code: Code) -> bool {
 }
 
 fn seconds(time: DateTime) -> f64 {
-    f64::from(time.second()) + f64::from(time.subsec_nanosecond()) * 1e-9
+    f64::from(time.second()) + f64::from(time.subsec_nanosecond()) / NANOSECONDS_PER_SECOND
 }
 
 fn observation_time(time: GpsTime) -> String {

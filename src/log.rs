@@ -27,6 +27,7 @@ const CHUNK: usize = 1 << 16;
 
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
 const NANOSECONDS_PER_MILLISECOND: i64 = 1_000_000;
+pub(crate) const SECONDS_PER_HOUR: f64 = 3600.0;
 const SECONDS_PER_WEEK: i64 = 604_800;
 
 /// Nanoseconds of GPS time since its start, 1980-01-06.

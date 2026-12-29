@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use thiserror::Error;
 
+use crate::log::SECONDS_PER_HOUR;
 use crate::receiver::{Bands, Receiver, ReceiverError, Tracking};
 use crate::survey::Survey;
 
@@ -22,8 +23,12 @@ const SILENCE_MOST: Duration = Duration::from_secs(10);
 
 const RETRY: Duration = Duration::from_secs(10);
 
-const SECONDS_PER_HOUR: f64 = 3600.0;
-const HOURS_MOST: f64 = 24.0 * 31.0;
+const HOURS_PER_DAY: f64 = 24.0;
+const DAYS_MOST: f64 = 31.0;
+const HOURS_MOST: f64 = HOURS_PER_DAY * DAYS_MOST;
+
+/// How long to record unless told: CSRS-PPP does best on a whole day.
+pub(crate) const HOURS_USUAL: f64 = HOURS_PER_DAY;
 
 /// Why a recording stopped.
 #[derive(Debug, Error)]

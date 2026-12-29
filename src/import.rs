@@ -63,12 +63,14 @@ impl Products {
     /// By the name of an orbit file, such as `EMR1DCBULT_...`.
     fn of(orbits: &str) -> Self {
         let solution = orbits.split('_').next().unwrap_or_default();
-        match solution.get(solution.len().saturating_sub(3)..) {
-            Some("ULT") => Self::UltraRapid,
-            Some("RAP") => Self::Rapid,
-            Some("FIN") => Self::Final,
-            _ => Self::Unknown,
-        }
+        [
+            ("ULT", Self::UltraRapid),
+            ("RAP", Self::Rapid),
+            ("FIN", Self::Final),
+        ]
+        .into_iter()
+        .find(|(ending, _)| solution.ends_with(ending))
+        .map_or(Self::Unknown, |(_, products)| products)
     }
 }
 
@@ -230,7 +232,11 @@ fn cartesian(line: &str) -> Result<(String, DateTime, Estimate), Unreadable> {
 /// The same of an angle, which is degrees, minutes and seconds.
 fn angle(line: &str) -> Result<Estimate, Unreadable> {
     let mut fields = line.split_whitespace();
-    let _frame_epoch_and_a_priori = fields.nth(4).ok_or(Unreadable)?;
+    let _frame = fields.next().ok_or(Unreadable)?;
+    let _epoch = fields.next().ok_or(Unreadable)?;
+    let _a_priori_degrees = fields.next().ok_or(Unreadable)?;
+    let _a_priori_minutes = fields.next().ok_or(Unreadable)?;
+    let _a_priori_seconds = fields.next().ok_or(Unreadable)?;
     let degrees = fields.next().ok_or(Unreadable)?;
     let minutes = number(fields.next())?;
     let seconds = number(fields.next())?;
