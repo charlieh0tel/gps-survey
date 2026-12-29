@@ -3,6 +3,7 @@
 
 mod capture;
 mod check;
+mod import;
 mod log;
 mod receiver;
 mod rinex;
@@ -10,7 +11,7 @@ mod signal;
 mod survey;
 mod track;
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufWriter, Write, stdout};
 use std::path::PathBuf;
 
@@ -18,6 +19,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use crate::check::Report;
+use crate::import::Position;
 use crate::log::Log;
 use crate::receiver::Bands;
 use crate::survey::Survey;
@@ -46,6 +48,11 @@ enum Command {
     },
     /// Report whether the raw logs are worth submitting.
     Check { directory: PathBuf },
+    /// Read the .sum file CSRS-PPP returns, and write result.json.
+    Import {
+        directory: PathBuf,
+        summary: PathBuf,
+    },
     /// Write the RINEX observation file for CSRS-PPP.
     Rinex { directory: PathBuf },
 }
@@ -66,6 +73,17 @@ fn main() -> Result<()> {
             let survey = Survey::open(&directory)?;
             let log = Log::read(&survey.raw_logs()?)?;
             write!(stdout(), "{}", Report::new(&log))?;
+        }
+        Command::Import { directory, summary } => {
+            let survey = Survey::open(&directory)?;
+            let text = fs::read_to_string(&summary)
+                .with_context(|| format!("cannot read {}", summary.display()))?;
+            let position = Position::parse(&text, &survey.settings.marker)?;
+            let path = survey.result_path();
+            fs::write(&path, serde_json::to_string_pretty(&position)? + "\n")
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            write!(stdout(), "{position}")?;
+            writeln!(stdout(), "wrote {}", path.display())?;
         }
         Command::Rinex { directory } => {
             let survey = Survey::open(&directory)?;

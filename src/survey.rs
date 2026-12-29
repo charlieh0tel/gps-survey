@@ -11,6 +11,7 @@ const SETTINGS_FILE: &str = "survey.toml";
 const RAW_DIRECTORY: &str = "raw";
 const CSRS_DIRECTORY: &str = "csrs";
 const RAW_EXTENSION: &str = "ubx";
+const RESULT_FILE: &str = "result.json";
 const RINEX_STEM: &str = "survey";
 const YEARS_PER_CENTURY: i16 = 100;
 
@@ -171,6 +172,10 @@ impl Survey {
             .join(RAW_DIRECTORY)
             .join(start)
             .with_extension(RAW_EXTENSION)
+    }
+
+    pub(crate) fn result_path(&self) -> PathBuf {
+        self.directory.join(RESULT_FILE)
     }
 
     /// Where to put the RINEX file of data from `year`.  CSRS-PPP refuses

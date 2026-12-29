@@ -1,7 +1,7 @@
 # gps-survey design
 
-Status, 2026-12-29: `init`, `capture`, `check` and `rinex` work, `capture`
-on an F9 over USB only.  `import` is not written.
+Status, 2026-12-29: `init`, `capture`, `check`, `rinex` and `import` work,
+`capture` on an F9 over USB only.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
@@ -33,7 +33,8 @@ The positions are for timing receivers in position hold.
   signals present.  Says whether the session is worth submitting.
 - `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
   slip in a dropped epoch is carried to the next one kept.
-- `import`: read the returned CSRS files; write `result.json`.
+- `import`: read the `.sum` file returned; write `result.json`.  Only a
+  file of the survey's own marker is taken.
 
 Survey directory:
 
@@ -52,8 +53,16 @@ v3 tutorial PDFs, read 2026-12-29.
   L5, Galileo E5b and BeiDou are not listed.
 - Ambiguities are fixed only with dual-frequency GPS L1/L2 or Galileo
   E1/E5a.  Single-frequency data is processed without.
-- Galileo needs Rapid products (17-18 h after the day ends) or Final
-  (12-15 days after the week ends).
+- It uses the best products there are when a file is submitted:
+
+  | Products | Constellations | Ready |
+  | --- | --- | --- |
+  | Ultra-rapid | GPS, GLONASS | 90 minutes after the hour |
+  | Rapid | and Galileo | 17-18 h after the UTC day ends |
+  | Final | and Galileo | 12-15 days after the GPS week ends |
+
+  So Final is there three weeks after any data, and a recording over
+  midnight UTC waits for its second day's Rapid.
 - The form takes up to 300 MB, named `.yyO` or in an archive.
 - An antenna is calibrated only if the header has its exact IGS/NGS
   name.  Otherwise no phase center correction is applied, and NRCan
@@ -130,6 +139,25 @@ After such a reset the F9T sent epochs of week 0, then ones up to tens
 of milliseconds off, for 19 and 29 s.  `RXM-RAWX` has its `leapSec` bit
 clear until the time is right, so epochs without it are left out.
 
+### First result
+
+55 minutes of L1 + L2, Ultra-rapid products, 2026-12-29: 95 % intervals
+of 0.15 m north, 0.42 m east and 0.40 m up, with no ambiguity fixed.
+The receiver's own mean fix was within 0.3 m on each axis.
+
+- Only the 6 GPS satellites with L2C were used: CSRS-PPP drops
+  satellites on one band from a file that has two.
+- Two of the 6 broke off now and then: G05, low in the west, and G08,
+  17 to 33 degrees up in the northeast, which also had the largest phase
+  residuals, to 2 cm.
+
+The site, by the owner's estimate: the antennas are 12 to 15 feet up and
+1.5 to 3 m from a power pole with a transformer, just north of them;
+its lines run north and south.  North is the best side for it, for GPS
+satellites do not pass low in the north here.  But metal so near
+reflects with delays too short to average out fast, and differently at
+each antenna, so it does not cancel in a baseline between them.
+
 ## Height
 
 The positions go to various timing receivers, so `result.json` gives
@@ -154,7 +182,7 @@ the same.  It differs in three ways:
 
 As `convbin` does, it drops a phase whose `cpStdev` is over 5 (0.02
 cycles).  Epochs keep the receiver's own time, some milliseconds off
-the whole second; whether CSRS-PPP minds is not yet known.
+the whole second; CSRS-PPP took such a file and rejected no epoch.
 
 Raw logs and RINEX files hold the antenna's position, so none is
 committed: the tests make their own data.
@@ -186,4 +214,5 @@ agree with `convbin`'s RINEX to the last digit written.  Its `CFG-VALSET` and
 - The geoid model for mean sea level height, and what each timing
   receiver expects.
 - CSRS-PPP limits on RINEX version and duration: not on its form.
-- Format of the CSRS files to import: settle from the first real result.
+- Whether the F9T's ambiguities get fixed: none were in the first trial.
+  If none are in 24 h either, look for a fault in our phases.
