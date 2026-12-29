@@ -1,8 +1,7 @@
 # gps-survey design
 
 Status, 2026-12-29: `init`, `capture`, `check`, `rinex` and `import` work,
-`capture` over USB only.  Its M8 side is tested on a simulated receiver,
-not yet on a real one.
+`capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
