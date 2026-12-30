@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use ublox_ubx::rxm::Measurement;
 
-use crate::signal::{Code, Satellite};
+use crate::signal::{Code, Satellite, System};
 
 /// The largest `cpStdev`, in its units of 0.004 cycles, of a phase worth
 /// keeping.  RTKLIB's convbin has the same limit.
@@ -75,14 +75,21 @@ impl Tracker {
         let before = self.states.get(&(satellite, code));
         let lost = before.is_none_or(|before| {
             lock < before.lock
-                || lock < (time - before.time).min(LOCK_TIME_MOST)
+                || lock < time - before.time
+                // The count stops at its most, so after longer than that
+                // it cannot say that lock was held; nor can a time gone
+                // back.
+                || !(0..=LOCK_TIME_MOST).contains(&(time - before.time))
                 || before.half_cycle_subtracted != measurement.half_cycle_subtracted
                 || before.pending
         });
         let usable = measurement.carrier_phase_valid
             && measurement.half_cycle_valid
             && measurement.carrier_phase_deviation <= PHASE_DEVIATION_MOST;
-        let slipped = lost || clock_reset || !measurement.half_cycle_valid;
+        // A reset steps phase and code alike by whole milliseconds, whole
+        // cycles of every carrier here but a GLONASS channel's.
+        let stepped = clock_reset && satellite.system == System::Glonass;
+        let slipped = lost || stepped || !measurement.half_cycle_valid;
         self.states.insert(
             (satellite, code),
             State {
@@ -115,7 +122,7 @@ pub(crate) mod tests {
     use crate::signal::identify;
     use gps_types::units::{DecibelHertz, Milliseconds};
     use ublox_ubx::message::SIGNAL_GPS_L1_CA;
-    use ublox_ubx::message::SYSTEM_GPS;
+    use ublox_ubx::message::{SYSTEM_GLONASS, SYSTEM_GPS};
     use ublox_ubx::rxm::Measurement;
     use ublox_ubx::units::{F32Bits, F64Bits};
 
@@ -232,5 +239,30 @@ pub(crate) mod tests {
         tracker.observe(0, false, true, signal, &measurement(1000));
         let after = tracker.observe(20_000, false, true, signal, &measurement(5000));
         assert!(after.phase.unwrap().slipped);
+    }
+
+    #[test]
+    fn a_gap_longer_than_the_lock_count_is_a_slip() {
+        let slipped_after = |gap| {
+            let mut tracker = Tracker::default();
+            let signal = identify(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA).unwrap();
+            tracker.observe(0, false, true, signal, &measurement(64_500));
+            let after = tracker.observe(gap, false, true, signal, &measurement(64_500));
+            after.phase.unwrap().slipped
+        };
+        assert!(!slipped_after(64_500));
+        assert!(slipped_after(64_501));
+        assert!(slipped_after(130_000));
+    }
+
+    #[test]
+    fn a_clock_reset_is_a_slip_of_glonass_alone() {
+        for (system, slipped) in [(SYSTEM_GPS, false), (SYSTEM_GLONASS, true)] {
+            let mut tracker = Tracker::default();
+            let signal = identify(system, 5, SIGNAL_GPS_L1_CA).unwrap();
+            tracker.observe(0, false, true, signal, &measurement(5000));
+            let after = tracker.observe(1000, true, true, signal, &measurement(6000));
+            assert_eq!(after.phase.unwrap().slipped, slipped);
+        }
     }
 }

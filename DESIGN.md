@@ -183,10 +183,15 @@ the same.  It differs in three ways:
 - Only signals CSRS-PPP takes are written.
 - A phase with its half cycle unresolved is left out, not flagged.
 - The phase after such a one is flagged as a slip.
+- So is every phase after more than 64.5 s without an epoch, where the
+  receiver's count of lock stops and cannot show that lock was held.
+- A clock reset is a slip for GLONASS only: phase and code step alike by
+  whole milliseconds, which are whole cycles of the other carriers.
 
 As `convbin` does, it drops a phase whose `cpStdev` is over 5 (0.02
 cycles).  Epochs keep the receiver's own time, some milliseconds off
-the whole second; CSRS-PPP took such a file and rejected no epoch.
+the whole second; CSRS-PPP took such a file, and used all its epochs but
+the first and the last.
 
 A 15 minute NEO-M8T log of GPS L1 agrees with `convbin` in the same way.
 GLONASS and Galileo E5a output have been compared with nothing yet.

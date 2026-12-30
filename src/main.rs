@@ -98,6 +98,9 @@ fn main() -> Result<()> {
             rinex::write(&mut out, &header, &log.epochs)?;
             out.flush()?;
             writeln!(stdout(), "wrote {}", path.display())?;
+            for problem in Report::new(&log).problems() {
+                writeln!(stdout(), "warning: {problem}")?;
+            }
         }
     }
     Ok(())

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use jiff::ToSpan;
 use jiff::civil::{Date, DateTime, date};
 use thiserror::Error;
-use ublox_ubx::frame::Deframer;
+use ublox_ubx::frame::{Deframer, Frame, FrameError};
 use ublox_ubx::message::Message;
 use ublox_ubx::mon::MonVer;
 use ublox_ubx::nav::NavPvt;
@@ -23,12 +23,19 @@ pub(crate) const INTERVAL: i64 = 30;
 /// Room for an RXM-RAWX of 255 measurements.
 pub(crate) const PAYLOAD_MOST: usize = 8192;
 
+/// Seconds ahead of the epoch after it at which an epoch's time is false.
+const FALSE_LEAP: f64 = 60.0;
+
 const CHUNK: usize = 1 << 16;
 
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
 const NANOSECONDS_PER_MILLISECOND: i64 = 1_000_000;
 pub(crate) const SECONDS_PER_HOUR: f64 = 3600.0;
 const SECONDS_PER_WEEK: i64 = 604_800;
+
+/// The step of RINEX's times, 0.1 us: rounded to it here, a time is
+/// never written as 60 seconds.
+const NANOSECONDS_PER_STEP: i64 = 100;
 
 /// Nanoseconds of GPS time since its start, 1980-01-06.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,7 +50,9 @@ impl GpsTime {
         reason = "a time of week in nanoseconds is under 2^50"
     )]
     pub(crate) fn new(week: u16, time_of_week: f64) -> Self {
-        let within = (time_of_week * NANOSECONDS_PER_SECOND as f64).round() as i64;
+        const STEPS_PER_SECOND: i64 = NANOSECONDS_PER_SECOND / NANOSECONDS_PER_STEP;
+        let steps = (time_of_week * STEPS_PER_SECOND as f64).round() as i64;
+        let within = steps * NANOSECONDS_PER_STEP;
         Self(i64::from(week) * SECONDS_PER_WEEK * NANOSECONDS_PER_SECOND + within)
     }
 
@@ -116,7 +125,8 @@ pub(crate) struct Log {
     pub(crate) position: Option<[f64; 3]>,
     /// Every epoch's time, kept or not.
     pub(crate) times: Vec<GpsTime>,
-    /// The epochs nearest each multiple of [`INTERVAL`].
+    /// The first epoch within half a second of each multiple of
+    /// [`INTERVAL`]: the only one, at a measurement a second.
     pub(crate) epochs: Vec<Epoch>,
     /// Frames that failed their checks.
     pub(crate) bad_frames: usize,
@@ -129,14 +139,82 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    /// Reads logs, in their order, as one.
+    /// Reads logs as one, in the order of their first epochs: their names
+    /// have the host's time, which may have been set back.
     pub(crate) fn read(paths: &[PathBuf]) -> Result<Self, LogError> {
+        let mut starts = paths
+            .iter()
+            .map(|path| Ok((first_time(path)?, path)))
+            .collect::<Result<Vec<_>, LogError>>()?;
+        starts.sort();
         let mut reader = Reader::default();
-        for path in paths {
+        for (_, path) in starts {
             reader.read_file(path)?;
         }
         Ok(reader.log)
     }
+}
+
+/// Gives `take` each frame of a file, or its damage, until it returns
+/// false.
+fn frames(
+    path: &Path,
+    take: impl FnMut(Result<Frame<'_>, FrameError>) -> Result<bool, LogError>,
+) -> Result<(), LogError> {
+    let failed = |source| LogError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut file = BufReader::with_capacity(CHUNK, File::open(path).map_err(failed)?);
+    frames_of(&mut file, failed, take)
+}
+
+fn frames_of(
+    stream: &mut impl Read,
+    failed: impl Fn(io::Error) -> LogError,
+    mut take: impl FnMut(Result<Frame<'_>, FrameError>) -> Result<bool, LogError>,
+) -> Result<(), LogError> {
+    let mut deframer = Deframer::<PAYLOAD_MOST>::new();
+    let mut chunk = vec![0; CHUNK];
+    loop {
+        let length = stream.read(&mut chunk).map_err(&failed)?;
+        if length == 0 {
+            return Ok(());
+        }
+        for byte in &chunk[..length] {
+            if let Some(frame) = deframer.push(*byte)
+                && !take(frame)?
+            {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// An epoch's time, if the receiver knows it.  After a start or a change
+/// of signals an F9T counts from week 0, then guesses.  Its time is right
+/// once it has the leap seconds.
+fn settled_time(raw: &RxmRawx<'_>) -> Option<GpsTime> {
+    raw.header.leap_seconds_known.then(|| {
+        GpsTime::new(
+            raw.header.week,
+            f64::from_bits(raw.header.receiver_time_of_week.0),
+        )
+    })
+}
+
+/// A log's first epoch whose time is known.
+fn first_time(path: &Path) -> Result<Option<GpsTime>, LogError> {
+    let mut first = None;
+    frames(path, |frame| {
+        if let Ok(frame) = frame
+            && let Some(Message::RxmRawx(raw)) = Message::parse(frame)
+        {
+            first = settled_time(&raw);
+        }
+        Ok(first.is_none())
+    })?;
+    Ok(first)
 }
 
 /// Reads logs one after another.
@@ -148,36 +226,18 @@ struct Reader {
 
 impl Reader {
     fn read_file(&mut self, path: &Path) -> Result<(), LogError> {
-        let failed = |source| LogError::Io {
-            path: path.to_owned(),
-            source,
-        };
-        let mut file = BufReader::with_capacity(CHUNK, File::open(path).map_err(failed)?);
-        self.read_stream(&mut file, failed)
+        frames(path, |frame| {
+            self.take_frame(frame)?;
+            Ok(true)
+        })
     }
 
-    fn read_stream(
-        &mut self,
-        stream: &mut impl Read,
-        failed: impl Fn(io::Error) -> LogError,
-    ) -> Result<(), LogError> {
-        let mut deframer = Deframer::<PAYLOAD_MOST>::new();
-        let mut chunk = vec![0; CHUNK];
-        loop {
-            let length = stream.read(&mut chunk).map_err(&failed)?;
-            if length == 0 {
-                return Ok(());
-            }
-            for byte in &chunk[..length] {
-                match deframer.push(*byte) {
-                    Some(Ok(frame)) => {
-                        if let Some(message) = Message::parse(frame) {
-                            self.take(&message)?;
-                        }
-                    }
-                    Some(Err(_)) => self.log.bad_frames += 1,
-                    None => {}
-                }
+    fn take_frame(&mut self, frame: Result<Frame<'_>, FrameError>) -> Result<(), LogError> {
+        match frame {
+            Ok(frame) => Message::parse(frame).map_or(Ok(()), |message| self.take(&message)),
+            Err(_) => {
+                self.log.bad_frames += 1;
+                Ok(())
             }
         }
     }
@@ -202,17 +262,26 @@ impl Reader {
         Ok(())
     }
 
+    /// Takes back the last epoch if its time was false: far ahead of both
+    /// the one before it and `time`, the next.  Else all that followed
+    /// would seem out of order.
+    fn forget_false_time(&mut self, time: GpsTime) {
+        if let [.., before, last] = self.log.times[..]
+            && before < time
+            && last.seconds_since(time) > FALSE_LEAP
+        {
+            self.log.times.pop();
+            self.log.epochs.pop_if(|epoch| epoch.time == last);
+            self.log.disordered += 1;
+        }
+    }
+
     fn take_epoch(&mut self, raw: &RxmRawx<'_>) {
-        // After a start or a change of signals an F9T counts from week 0,
-        // then guesses.  Its time is right once it has the leap seconds.
-        if !raw.header.leap_seconds_known {
+        let Some(time) = settled_time(raw) else {
             self.log.unsettled += 1;
             return;
-        }
-        let time = GpsTime::new(
-            raw.header.week,
-            f64::from_bits(raw.header.receiver_time_of_week.0),
-        );
+        };
+        self.forget_false_time(time);
         if self.log.times.last().is_some_and(|last| time <= *last) {
             self.log.disordered += 1;
             return;
@@ -268,7 +337,7 @@ fn earth_centered(fix: &NavPvt) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpsTime, Log, LogError, Reader};
+    use super::{GpsTime, Log, LogError, Reader, frames_of};
     use std::path::PathBuf;
     use ublox_ubx::frame::MessageId;
     use ublox_ubx::frame::encode;
@@ -309,9 +378,13 @@ mod tests {
 
     fn read(bytes: &[u8]) -> Result<Log, LogError> {
         let mut reader = Reader::default();
-        reader.read_stream(&mut &bytes[..], |source| LogError::Io {
+        let failed = |source| LogError::Io {
             path: PathBuf::new(),
             source,
+        };
+        frames_of(&mut &bytes[..], failed, |frame| {
+            reader.take_frame(frame)?;
+            Ok(true)
         })?;
         Ok(reader.log)
     }
@@ -388,5 +461,36 @@ mod tests {
         assert!(x.abs() < 1e-6 && (y - 6_378_138.0).abs() < 1e-6 && z.abs() < 1e-6);
         payload[21] = 0;
         assert!(read(&frame(NAV_PVT, &payload)).unwrap().position.is_none());
+    }
+
+    #[test]
+    fn one_false_time_does_not_lose_what_follows() {
+        let epochs = [30.0, 60.0, 86_490.0, 90.0, 120.0].map(|time| raw(time, 0));
+        let log = read(&epochs.concat()).unwrap();
+        let seconds: Vec<_> = log
+            .epochs
+            .iter()
+            .map(|epoch| epoch.time.nearest_second() % 604_800)
+            .collect();
+        assert_eq!(seconds, [30, 60, 90, 120]);
+        assert_eq!((log.times.len(), log.disordered), (4, 1));
+    }
+
+    #[test]
+    fn a_time_just_under_a_minute_is_not_sixty_seconds() {
+        let time = GpsTime::new(2451, 119.999_999_96);
+        assert_eq!(time.civil().second(), 0);
+    }
+
+    #[test]
+    fn logs_are_read_in_the_order_of_their_times() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = [("a.ubx", 60.0), ("b.ubx", 30.0)].map(|(name, time)| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, raw(time, 0)).unwrap();
+            path
+        });
+        let log = Log::read(&paths).unwrap();
+        assert_eq!((log.epochs.len(), log.disordered), (2, 0));
     }
 }
