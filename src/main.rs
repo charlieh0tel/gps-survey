@@ -81,6 +81,10 @@ fn main() -> Result<()> {
             let text = fs::read_to_string(&summary)
                 .with_context(|| format!("cannot read {}", summary.display()))?;
             let position = Position::parse(&text, &survey.settings.marker)?;
+            let log = Log::read(&survey.raw_logs()?)?;
+            if let [first, .., last] = log.times[..] {
+                position.within(first.civil(), last.civil())?;
+            }
             let path = survey.result_path();
             fs::write(&path, serde_json::to_string_pretty(&position)? + "\n")
                 .with_context(|| format!("cannot write {}", path.display()))?;

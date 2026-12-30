@@ -34,7 +34,7 @@ The positions are for timing receivers in position hold.
 - `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
   slip in a dropped epoch is carried to the next one kept.
 - `import`: read the `.sum` file returned; write `result.json`.  Only a
-  file of the survey's own marker is taken.
+  file of the survey's own marker, dates and an ITRF frame is taken.
 
 Survey directory:
 
@@ -42,7 +42,7 @@ Survey directory:
     raw/*.ubx      the archive; everything else can be made again
     survey.26O     sent to CSRS-PPP
     csrs/          files returned, untouched
-    result.json    position, sigmas, frame, epoch, products used
+    result.json    position, sigmas, frame, epoch, dates, products used
 
 ## CSRS-PPP constraints
 
@@ -89,7 +89,9 @@ ANN-MB2 (data sheet UBXDOC-963802114-12775 R03):
 
 - Phase center 9.10 mm above the ARP at L1, 6.99 at L2, 6.37 at L5, on a
   120 mm ground plane.  Uncorrected, that is about 1.2 cm of height on two
-  bands.  Correct it from these figures, and say so in the result.
+  bands.  CSRS-PPP's height for it is that of the two bands' phase center:
+  12.4 mm less is the ARP's, and 3.3 mm less the L1 phase center's.  The
+  tool does not correct it.
 - L1 band is specified to 1602 MHz and GLONASS L1 runs to about 1606, so
   GLONASS may be weaker.
 - 3 to 5 V bias, 15 mA; 5 m of RG-174 attached.
@@ -114,6 +116,14 @@ the short baseline between them on L1 carrier phase (RTKLIB's
 within reach.  All the antennas are within a
 few meters.  Needs two receivers at once.  Not tried yet.
 
+- It joins L1 phase centers: start from the ANN-MB2's.
+- First both receivers on one antenna, through a splitter: the baseline
+  must come out zero, to millimeters.
+- `rnx2rtkp` solves for a moving antenna on two bands from a rough base
+  unless told: static, L1, and the base's position (`-p 3 -f 1 -r X Y Z`).
+  It needs a navigation file, which `rinex` does not write.
+- Reflections, up to 5 cm on L1, do not show in its error estimate.
+
 `capture` leaves an M8's satellite systems as they are.  Its Galileo needs
 a save to battery-backed memory and a hardware reset, and GPS, which the
 F9T has too, is enough for a baseline.
@@ -132,8 +142,8 @@ Two signal sets are of use to CSRS-PPP:
 | L1 + L2 | GPS L1/L2C | Ultra-rapid or better |
 
 Plan: 24 h of each on the ANN-MB2 without moving it.  The two results
-rest on different constellations, so their agreement is the check on
-the whole chain.  The L1 + L2 set works on
+rest on different constellations, so they check the satellites' part and
+our phases, but not what they share (see Risks).  The L1 + L2 set works on
 this module: 5 to 6 GPS satellites had both signals in the trial.
 
 Changing `CFG-SIGNAL` resets the GNSS subsystem: wait for the
@@ -167,6 +177,15 @@ each antenna, so it does not cancel in a baseline between them.
 The positions go to various timing receivers, so `result.json` gives
 ellipsoidal height and ECEF as the primary values.  Mean sea level
 height is given only with the geoid model it came from named.
+
+Enter earth-centered X, Y and Z where the receiver takes them.  The two
+heights differ by the geoid's height, tens of meters in places, and a
+u-blox F9T's manual does not say which it wants.
+
+A receiver takes the fixed position as its antenna's L1 phase center, for
+all that u-blox names it the ARP: we found no setting for an offset.  For
+a calibrated antenna CSRS-PPP gives the ARP, 6 to 7 cm lower on a
+Pinwheel, 0.2 ns; for one that is not, nearly the phase center.
 
 ## RINEX writer
 
@@ -206,9 +225,18 @@ committed: the tests make their own data.
 - Wrong half-cycle handling corrupts phase without any error: write
   phase only when `trkStat` says it is valid.
 - Height datum.  CSRS-PPP gives ellipsoidal height; a timing receiver
-  may want mean sea level by its own geoid model.  A 1 m mistake is
-  about 3 ns, more than the whole error budget.
-- A result belongs to one antenna in one place.  Moving it voids it.
+  may want mean sea level by its own geoid model.  A mistake costs up to
+  3 ns a meter, and one height taken for the other is tens of meters.
+- Two days on one antenna, or its L1 + L2 against its L1 + L5, share the
+  antenna, its reflectors, the tool and the frame, and can agree and be
+  wrong; GPS reflections repeat each day.  A check from outside: a public
+  reference station's file, cut to our signals, through CSRS-PPP and
+  `import`, against its published position.
+- The 95 % intervals leave out what does not average: the antenna's phase
+  center and nearby metal.  Allow a few centimeters more.
+- A result belongs to one antenna in one place.  Moving it voids it.  The
+  ground moves too, centimeters a year in ITRF: survey again in a few
+  years.
 - The survey receiver must not be one that serves time.
 
 ## gps-wire
