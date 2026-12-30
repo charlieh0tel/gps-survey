@@ -289,11 +289,11 @@ IAR GPS 97.25%
 IAR ALL 97.25%
 POS CRD  SYST        EPOCH          A_PRIORI         ESTIMATED       DIFF SIGMA(95%) CORRELATIONS
 POS   X IGc20 26:363:66630      6378000.0000      6378001.2500     1.2500     0.0110  1.0000
-POS   Y IGc20 26:363:66630       -46000.0000       -46001.5000    -1.5000     0.0120  0.3536  1.0000
-POS   Z IGc20 26:363:66630        55000.0000        55002.0000     2.0000     0.0130 -0.5946 -0.8518  1.0000
-POS LAT IGc20 26:363:66630     0 29 50.00000     0 30 36.00000     0.6247     0.0040  1.0000
-POS LON IGc20 26:363:66630    -0 24 50.00000    -0 24 36.00000    -0.7193     0.0050  0.8349  1.0000
-POS HGT IGc20 26:363:66630           26.6694           14.0005   -12.6689     0.0150 -0.8205 -0.6568  1.0000
+POS   Y IGc20 26:363:66630       -46000.0000       -46001.5000    -1.5000     0.0120  0.1000  1.0000
+POS   Z IGc20 26:363:66630        55000.0000        55002.0000     2.0000     0.0130  0.2000  0.3000  1.0000
+POS LAT IGc20 26:363:66630     0 29 50.00000     0 30 36.00000     0.5000     0.0040  1.0000
+POS LON IGc20 26:363:66630    -0 24 50.00000    -0 24 36.00000     0.2500     0.0050  0.4000  1.0000
+POS HGT IGc20 26:363:66630            9.0000           10.2500     1.2500     0.0150  0.5000  0.6000  1.0000
 ";
 
     #[test]
@@ -304,7 +304,7 @@ POS HGT IGc20 26:363:66630           26.6694           14.0005   -12.6689     0.
         assert!((position.latitude_degrees.value - 0.51).abs() < 1e-12);
         assert!((position.longitude_degrees.value + 0.41).abs() < 1e-12);
         assert_eq!(position.longitude_degrees.sigma_95_meters, 0.005);
-        assert_eq!(position.ellipsoidal_height_meters.value, 14.0005);
+        assert_eq!(position.ellipsoidal_height_meters.value, 10.25);
         let xyz = position.earth_centered_meters.map(|axis| axis.value);
         assert_eq!(xyz, [6_378_001.25, -46_001.5, 55_002.0]);
         assert_eq!(position.products, Products::UltraRapid);
@@ -324,8 +324,8 @@ POS HGT IGc20 26:363:66630           26.6694           14.0005   -12.6689     0.
             Err(ImportError::Missing("POS HGT"))
         ));
         for (from, to) in [
-            ("14.0005", "*******"),
-            ("14.0005", "nan"),
+            ("10.2500", "*******"),
+            ("10.2500", "nan"),
             ("26:363", "26-363"),
         ] {
             assert!(matches!(
