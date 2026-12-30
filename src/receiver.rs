@@ -9,7 +9,7 @@ use clap::ValueEnum;
 use gps_types::units::Milliseconds;
 use thiserror::Error;
 use ublox_ubx::cfg::{CfgMsg, CfgRate, TimeReference};
-use ublox_ubx::frame::{Deframer, Encode, EncodeError, MessageId, poll};
+use ublox_ubx::frame::{Deframer, Encode, EncodeError, Frame, MessageId, poll};
 use ublox_ubx::message::{
     CFG_MSG, CFG_RATE, CFG_VALGET, CFG_VALSET, MON_VER, Message, NAV_PVT, RXM_RAWX, RXM_SFRBX,
 };
@@ -25,6 +25,10 @@ const F9_PROTOCOL_FIRST: u32 = 27;
 
 /// What a MON-VER extension starts with that gives the protocol version.
 const PROTOCOL_NAME: &str = "PROTVER";
+
+/// `UBX-SEC-UNIQID`, whose payload has the chip's serial number (TIM 2.25
+/// interface description, 3.17.4).
+const SEC_UNIQID: MessageId = MessageId::new(0x27, 0x03);
 
 /// How long a receiver may take to answer.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
@@ -63,6 +67,17 @@ impl Generation {
             _ => Err(ReceiverError::Unsupported(protocol)),
         }
     }
+}
+
+/// Which receiver it is, to know it again: a device's name may come to
+/// be another's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    protocol: Option<u32>,
+    /// Its MON-VER strings, model and firmware among them.
+    version: Vec<Vec<u8>>,
+    /// Its SEC-UNIQID payload, if it answers that.
+    chip: Option<Vec<u8>>,
 }
 
 /// What setting a receiver up did to its tracking.
@@ -145,6 +160,8 @@ pub(crate) enum ReceiverError {
     OneBand,
     #[error("the receiver did not answer {0}")]
     NoAnswer(&'static str),
+    #[error("another receiver than the one first recorded is on this port")]
+    Another,
     #[error("the receiver refused {0}")]
     Refused(&'static str),
     #[error("the receiver's settings did not change: {0:x?}")]
@@ -187,15 +204,44 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
         Ok(&self.buffer[..length])
     }
 
-    /// Asks for the version, which puts it in the log, sets the receiver
-    /// up as its generation needs, and waits for its raw data.
-    pub(crate) fn configure(&mut self, bands: Option<Bands>) -> Result<Tracking, ReceiverError> {
+    /// Asks which receiver it is, which changes nothing in it, and puts
+    /// its version in the log.
+    pub(crate) fn identify(&mut self) -> Result<Identity, ReceiverError> {
         self.poll(MON_VER)?;
-        let protocol = self.answer("MON-VER", ANSWER_TIME, |message| match message {
-            Message::MonVer(version) => Some(protocol(version)),
+        let (protocol, version) = self.answer("MON-VER", ANSWER_TIME, |message| match message {
+            Message::MonVer(version) => {
+                let strings = [version.software, version.hardware]
+                    .into_iter()
+                    .chain(version.extensions())
+                    .map(<[u8]>::to_vec)
+                    .collect();
+                Some((protocol(version), strings))
+            }
             _ => None,
         })?;
-        let tracking = match (Generation::of(protocol)?, bands) {
+        self.poll(SEC_UNIQID)?;
+        let chip = match self.frame("SEC-UNIQID", ANSWER_TIME, |frame| {
+            (frame.id() == SEC_UNIQID).then(|| frame.payload().to_vec())
+        }) {
+            Ok(chip) => Some(chip),
+            Err(ReceiverError::NoAnswer(_)) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Identity {
+            protocol,
+            version,
+            chip,
+        })
+    }
+
+    /// Sets the receiver up as its generation needs, and waits for its
+    /// raw data.
+    pub(crate) fn configure(
+        &mut self,
+        identity: &Identity,
+        bands: Option<Bands>,
+    ) -> Result<Tracking, ReceiverError> {
+        let tracking = match (Generation::of(identity.protocol)?, bands) {
             (Generation::F9, Some(bands)) => self.configure_f9(bands)?,
             (Generation::M8, None) => self.configure_m8()?,
             (Generation::F9, None) => return Err(ReceiverError::BandsNeeded),
@@ -321,19 +367,40 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
         time: Duration,
         wanted: impl Fn(&Message<'_>) -> Option<T>,
     ) -> Result<T, ReceiverError> {
+        self.frame(name, time, |frame| wanted(&Message::parse(frame)?))
+    }
+
+    /// Reads until a frame `wanted` takes.
+    fn frame<T>(
+        &mut self,
+        name: &'static str,
+        time: Duration,
+        wanted: impl Fn(Frame<'_>) -> Option<T>,
+    ) -> Result<T, ReceiverError> {
         let mut deframer = Deframer::<PAYLOAD_MOST>::new();
         let start = Instant::now();
         while start.elapsed() < time {
             for byte in self.pump()? {
                 if let Some(Ok(frame)) = deframer.push(*byte)
-                    && let Some(message) = Message::parse(frame)
-                    && let Some(answer) = wanted(&message)
+                    && let Some(answer) = wanted(frame)
                 {
                     return Ok(answer);
                 }
             }
         }
         Err(ReceiverError::NoAnswer(name))
+    }
+}
+
+impl<P> Receiver<P, Vec<u8>> {
+    /// Moves the log to where it is kept.
+    pub(crate) fn log_to<L: Write>(self, mut log: L) -> io::Result<Receiver<P, L>> {
+        log.write_all(&self.log)?;
+        Ok(Receiver {
+            port: self.port,
+            log,
+            buffer: self.buffer,
+        })
     }
 }
 
@@ -362,7 +429,7 @@ fn acknowledgment(message: &Message<'_>, command: MessageId) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bands, Receiver, ReceiverError, Tracking};
+    use super::{Bands, Receiver, ReceiverError, SEC_UNIQID, Tracking};
     use std::collections::{BTreeMap, VecDeque};
     use std::io::{self, Read, Write};
     use ublox_ubx::frame::encode;
@@ -384,6 +451,8 @@ mod tests {
     struct Fake {
         manner: Manner,
         protocol: &'static str,
+        /// What tells it from others like it.
+        chip: Option<u8>,
         /// The messages a CFG-MSG has turned on, class and ID.
         messages: Vec<[u8; 2]>,
         settings: BTreeMap<u32, Vec<u8>>,
@@ -396,6 +465,7 @@ mod tests {
             Self {
                 manner,
                 protocol,
+                chip: Some(1),
                 messages: Vec::new(),
                 settings: BTreeMap::new(),
                 sets: 0,
@@ -410,6 +480,14 @@ mod tests {
         }
     }
 
+    fn configure(
+        receiver: &mut Receiver<Fake, Vec<u8>>,
+        bands: Option<Bands>,
+    ) -> Result<Tracking, ReceiverError> {
+        let identity = receiver.identify()?;
+        receiver.configure(&identity, bands)
+    }
+
     fn width(key: u32) -> usize {
         if key >> 28 == 3 { 2 } else { 1 }
     }
@@ -422,6 +500,11 @@ mod tests {
                     let mut version = [0; 70];
                     version[40..40 + self.protocol.len()].copy_from_slice(self.protocol.as_bytes());
                     self.reply(MON_VER, &version);
+                }
+                (0x27, 0x03) => {
+                    if let Some(chip) = self.chip {
+                        self.reply(SEC_UNIQID, &[1, 0, 0, 0, chip]);
+                    }
                 }
                 (0x06, id @ (0x01 | 0x08)) => {
                     assert_eq!(self.protocol, M8, "an F9 takes no such command");
@@ -493,7 +576,7 @@ mod tests {
     fn sets_only_what_differs_and_logs_it_all() {
         let mut receiver = Receiver::new(Fake::new(F9, Manner::Obeys), Vec::new());
         assert_eq!(
-            receiver.configure(Some(Bands::L1L2)).unwrap(),
+            configure(&mut receiver, Some(Bands::L1L2)).unwrap(),
             Tracking::Restarted
         );
         assert_eq!(receiver.port.sets, 2);
@@ -505,20 +588,24 @@ mod tests {
         assert!(receiver.log.starts_with(&[0xb5, 0x62, 0x0a, 0x04]));
 
         assert_eq!(
-            receiver.configure(Some(Bands::L1L2)).unwrap(),
+            configure(&mut receiver, Some(Bands::L1L2)).unwrap(),
             Tracking::Kept
         );
         assert_eq!(receiver.port.sets, 2, "nothing to set");
 
-        receiver.configure(Some(Bands::L1L5)).unwrap();
+        configure(&mut receiver, Some(Bands::L1L5)).unwrap();
         assert_eq!(receiver.port.settings[&0x1031_0003], [0]);
         assert_eq!(receiver.port.settings[&0x1031_0009], [1]);
     }
 
     #[test]
     fn a_refusal_and_a_setting_not_taken_are_errors() {
-        let configure =
-            |manner| Receiver::new(Fake::new(F9, manner), Vec::new()).configure(Some(Bands::L1L2));
+        let configure = |manner| {
+            configure(
+                &mut Receiver::new(Fake::new(F9, manner), Vec::new()),
+                Some(Bands::L1L2),
+            )
+        };
         assert!(matches!(
             configure(Manner::Refuses),
             Err(ReceiverError::Refused("CFG-VALSET"))
@@ -532,14 +619,17 @@ mod tests {
     #[test]
     fn an_m8_is_told_only_its_rate_and_messages() {
         let mut receiver = Receiver::new(Fake::new(M8, Manner::Obeys), Vec::new());
-        assert_eq!(receiver.configure(None).unwrap(), Tracking::Kept);
+        assert_eq!(configure(&mut receiver, None).unwrap(), Tracking::Kept);
         assert_eq!(
             receiver.port.messages,
             [[0x02, 0x15], [0x02, 0x13], [0x01, 0x07]]
         );
         assert_eq!(receiver.port.sets, 0);
         assert!(matches!(
-            Receiver::new(Fake::new(M8, Manner::Refuses), Vec::new()).configure(None),
+            configure(
+                &mut Receiver::new(Fake::new(M8, Manner::Refuses), Vec::new()),
+                None
+            ),
             Err(ReceiverError::Refused("CFG-RATE"))
         ));
     }
@@ -547,7 +637,10 @@ mod tests {
     #[test]
     fn bands_are_for_a_receiver_with_two() {
         let configure = |protocol, bands| {
-            Receiver::new(Fake::new(protocol, Manner::Obeys), Vec::new()).configure(bands)
+            configure(
+                &mut Receiver::new(Fake::new(protocol, Manner::Obeys), Vec::new()),
+                bands,
+            )
         };
         assert!(matches!(
             configure(F9, None),
@@ -565,5 +658,31 @@ mod tests {
             configure("", None),
             Err(ReceiverError::Unsupported(None))
         ));
+    }
+
+    #[test]
+    fn a_receiver_is_known_again_and_told_from_its_like() {
+        let identity = |protocol, chip| {
+            let mut fake = Fake::new(protocol, Manner::Obeys);
+            fake.chip = chip;
+            let mut receiver = Receiver::new(fake, Vec::new());
+            let identity = receiver.identify().unwrap();
+            assert_eq!(receiver.port.sets, 0);
+            assert!(receiver.port.messages.is_empty(), "nothing was set");
+            identity
+        };
+        assert_eq!(identity(F9, Some(1)), identity(F9, Some(1)));
+        assert_ne!(identity(F9, Some(1)), identity(F9, Some(2)));
+        assert_ne!(identity(F9, Some(1)), identity(M8, Some(1)));
+        assert_eq!(identity(F9, None).chip, None);
+    }
+
+    #[test]
+    fn the_log_moves_with_what_it_has() {
+        let mut receiver = Receiver::new(Fake::new(F9, Manner::Obeys), Vec::new());
+        receiver.identify().unwrap();
+        let before = receiver.log.clone();
+        assert!(before.starts_with(&[0xb5, 0x62, 0x0a, 0x04]));
+        assert_eq!(receiver.log_to(Vec::new()).unwrap().log, before);
     }
 }

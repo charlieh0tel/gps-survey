@@ -18,7 +18,11 @@ back in `roof/csrs/`.  The service needs an account.  Then:
 `capture` records 24 h unless `--hours` says otherwise, sets the receiver
 up in RAM only, and takes u-blox receivers over USB: an F9
 with `--bands`, an M8 that sends raw data (an M8T) without.  Do not use it
-on a receiver that serves time.
+on a receiver that serves time.  If the receiver is unplugged or stops
+sending raw data it is set up again and a new log begun, but only the
+receiver first recorded is.  Give a name from `/dev/serial/by-path`, which
+stays with the USB socket, where there is more than one, and run it under
+`nohup` or `tmux`: closing its terminal ends it.
 
 Logs made otherwise go in `roof/raw/` as `.ubx` files.  They need
 `RXM-RAWX`, `MON-VER`, and `NAV-PVT` or else `approximate_position` set in
