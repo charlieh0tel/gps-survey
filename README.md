@@ -11,7 +11,8 @@ See `DESIGN.md` for why it is as it is and what is not done yet.
     gps-survey rinex roof         # writes roof/survey.26O
 
 Upload `survey.26O` to CSRS-PPP as static, in ITRF, and unpack what comes
-back in `roof/csrs/`.  The service needs an account.  Then:
+back in `roof/csrs/`.  The service needs an account.  In Claude Code with
+browser tools, the `csrs-ppp-upload` skill does the upload.  Then:
 
     gps-survey import roof roof/csrs/survey.sum   # writes roof/result.json
 
