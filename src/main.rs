@@ -2,6 +2,7 @@
 //! it, and makes the RINEX file NRCan's CSRS-PPP service takes.
 
 mod account;
+mod average;
 mod capture;
 mod check;
 mod coordinates;
@@ -24,6 +25,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use crate::account::Account;
+use crate::average::Average;
 use crate::check::Report;
 use crate::import::Position;
 use crate::log::Log;
@@ -57,6 +59,9 @@ enum Command {
     },
     /// Report whether the raw logs are worth submitting.
     Check { directory: PathBuf },
+    /// Average the receiver's own fixes: a position good to meters, without
+    /// CSRS-PPP.
+    Average { directory: PathBuf },
     /// Read the .sum file CSRS-PPP returns, and write result.json.
     Import {
         directory: PathBuf,
@@ -101,6 +106,10 @@ fn main() -> Result<()> {
             let survey = Survey::open(&directory)?;
             let log = Log::read(&survey.raw_logs()?)?;
             write!(stdout(), "{}", Report::new(&log))?;
+        }
+        Command::Average { directory } => {
+            let log = Log::read(&Survey::open(&directory)?.raw_logs()?)?;
+            write!(stdout(), "{}", Average::new(&log.fixes)?)?;
         }
         Command::Import { directory, summary } => {
             let survey = Survey::open(&directory)?;

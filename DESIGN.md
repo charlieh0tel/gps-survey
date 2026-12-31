@@ -1,7 +1,7 @@
 # gps-survey design
 
-Status, 2026-12-30: `init`, `capture`, `check`, `rinex` and `import` work,
-`capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
+Status, 2026-12-31: `init`, `capture`, `check`, `average`, `rinex` and
+`import` work, `capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
 `submit` has run once against the service itself; `fetch` only against an
 imitation of it.
 
@@ -33,6 +33,12 @@ The positions are for timing receivers in position hold.
   1 Hz.
 - `check`: duration, gaps, satellites per epoch, C/N0, cycle slips,
   signals present.  Says whether the session is worth submitting.
+- `average`: the mean of the receiver's own 3D fixes, for a first position
+  or a check for gross mistakes.  Prints only.  Fixes a second apart share
+  their errors, so the intervals come from the means of blocks of 1, 2, 3
+  and 4 h, the widest taken.  They leave out errors that last all day.
+  Under a day it warns: over 46 h of an M8T, the mean height of any 6 h
+  ranged over 3.9 m, of any 24 h over 0.6 m.
 - `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
   slip in a dropped epoch is carried to the next one kept.
 - `submit`: write the RINEX file, upload it, wait up to an hour, unpack the

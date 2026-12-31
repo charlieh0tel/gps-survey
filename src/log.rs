@@ -11,10 +11,10 @@ use thiserror::Error;
 use ublox_ubx::frame::{Deframer, Frame, FrameError};
 use ublox_ubx::message::Message;
 use ublox_ubx::mon::MonVer;
-use ublox_ubx::nav::NavPvt;
+use ublox_ubx::nav::{FixType, NavPvt};
 use ublox_ubx::rxm::RxmRawx;
 
-use crate::coordinates::EarthCentered;
+use crate::coordinates::{EarthCentered, Geodetic};
 use crate::signal::identify;
 use crate::track::{Observation, Tracker};
 
@@ -120,12 +120,23 @@ pub(crate) struct Epoch {
     pub(crate) observations: Vec<Observation>,
 }
 
+/// One of the receiver's own 3D fixes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fix {
+    /// That of the last epoch: right to a second.
+    pub(crate) time: GpsTime,
+    pub(crate) position: EarthCentered,
+}
+
 /// What the raw logs hold, for the report and the RINEX file.
 #[derive(Debug, Default)]
 pub(crate) struct Log {
     pub(crate) receiver: Option<Receiver>,
     /// The receiver's last good fix.
     pub(crate) position: Option<EarthCentered>,
+    /// Every good 3D fix made since the receiver knew the time.  One in
+    /// position hold makes none.
+    pub(crate) fixes: Vec<Fix>,
     /// Every epoch's time, kept or not.
     pub(crate) times: Vec<GpsTime>,
     /// The first epoch within half a second of each multiple of
@@ -225,6 +236,8 @@ fn first_time(path: &Path) -> Result<Option<GpsTime>, LogError> {
 struct Reader {
     log: Log,
     tracker: Tracker,
+    /// The last epoch's time, if the receiver knew it.
+    now: Option<GpsTime>,
 }
 
 impl Reader {
@@ -249,7 +262,13 @@ impl Reader {
         match message {
             Message::RxmRawx(raw) => self.take_epoch(raw),
             Message::NavPvt(fix) if fix.fix_ok && !fix.position_invalid => {
-                self.log.position = Some(earth_centered(fix));
+                let position = geodetic(fix).earth_centered();
+                self.log.position = Some(position);
+                if fix.fix_type == FixType::ThreeD
+                    && let Some(time) = self.now
+                {
+                    self.log.fixes.push(Fix { time, position });
+                }
             }
             Message::MonVer(version) => {
                 let receiver = Receiver::new(version);
@@ -280,7 +299,8 @@ impl Reader {
     }
 
     fn take_epoch(&mut self, raw: &RxmRawx<'_>) {
-        let Some(time) = settled_time(raw) else {
+        self.now = settled_time(raw);
+        let Some(time) = self.now else {
             self.log.unsettled += 1;
             return;
         };
@@ -315,23 +335,14 @@ impl Reader {
     }
 }
 
-/// A fix's position, in WGS 84's axes.
-fn earth_centered(fix: &NavPvt) -> EarthCentered {
-    const SEMI_MAJOR_AXIS: f64 = 6_378_137.0;
-    const FLATTENING: f64 = 1.0 / 298.257_223_563;
-    const ECCENTRICITY_SQUARED: f64 = FLATTENING * (2.0 - FLATTENING);
+/// A fix's position.
+fn geodetic(fix: &NavPvt) -> Geodetic {
     const DEGREES: f64 = 1e-7;
     const METERS: f64 = 1e-3;
-
-    let latitude = (f64::from(fix.latitude.0) * DEGREES).to_radians();
-    let longitude = (f64::from(fix.longitude.0) * DEGREES).to_radians();
-    let height = f64::from(fix.height.0) * METERS;
-    let radius = SEMI_MAJOR_AXIS / (1.0 - ECCENTRICITY_SQUARED * latitude.sin().powi(2)).sqrt();
-    let across = (radius + height) * latitude.cos();
-    EarthCentered {
-        x: across * longitude.cos(),
-        y: across * longitude.sin(),
-        z: (radius * (1.0 - ECCENTRICITY_SQUARED) + height) * latitude.sin(),
+    Geodetic {
+        latitude: (f64::from(fix.latitude.0) * DEGREES).to_radians(),
+        longitude: (f64::from(fix.longitude.0) * DEGREES).to_radians(),
+        height: f64::from(fix.height.0) * METERS,
     }
 }
 
@@ -462,6 +473,20 @@ mod tests {
         assert!(x.abs() < 1e-6 && (y - 6_378_138.0).abs() < 1e-6 && z.abs() < 1e-6);
         payload[21] = 0;
         assert!(read(&frame(NAV_PVT, &payload)).unwrap().position.is_none());
+    }
+
+    #[test]
+    fn only_a_3d_fix_at_a_known_time_is_kept_to_average() {
+        const TIME_ONLY: u8 = 5;
+        let fix = |kind| {
+            let mut payload = vec![0; 92];
+            payload[20] = kind;
+            payload[21] = 1;
+            frame(NAV_PVT, &payload)
+        };
+        let log = read(&[fix(3), raw(30.0, 0), fix(3), fix(TIME_ONLY)].concat()).unwrap();
+        assert_eq!(log.fixes.len(), 1);
+        assert_eq!(log.fixes[0].time, log.times[0]);
     }
 
     #[test]

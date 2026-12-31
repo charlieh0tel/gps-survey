@@ -25,6 +25,12 @@ out yet, unless given `--anyway`.  If it ends before the results are there,
 instead, `gps-survey rinex roof` writes `roof/survey.26O`: upload it as
 static, in ITRF, and unpack what comes back in `roof/csrs/`.
 
+`gps-survey average roof` needs no service: it averages the receiver's own
+fixes, from `NAV-PVT`.  Give it a full day, the cycle of the ionosphere's
+error; from 6 h up it answers with a warning.  Expect meters, not
+centimeters: a day of an F9T's was 2.2 m from CSRS-PPP's position in
+height.  Its 95 % intervals are for chance alone and do not cover that.
+
 `capture` records 24 h unless `--hours` says otherwise, sets the receiver
 up in RAM only, and takes u-blox receivers over USB: an F9
 with `--bands`, an M8 that sends raw data (an M8T) without.  Do not use it

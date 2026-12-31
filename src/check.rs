@@ -8,7 +8,7 @@ use crate::signal::{Code, Satellite, System};
 
 /// NRCan gives a few centimeters at an hour, and its best from a day.
 const HOURS_LEAST: f64 = 1.0;
-const HOURS_WANTED: f64 = 23.9;
+pub(crate) const HOURS_WANTED: f64 = 23.9;
 
 /// CSRS-PPP fixes ambiguities only with this many satellites at once.
 const DUAL_LEAST: usize = 4;
