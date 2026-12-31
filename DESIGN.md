@@ -2,7 +2,8 @@
 
 Status, 2026-12-30: `init`, `capture`, `check`, `rinex` and `import` work,
 `capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
-`submit` and `fetch` have run only against an imitation of the service.
+`submit` has run once against the service itself; `fetch` only against an
+imitation of it.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
@@ -87,10 +88,12 @@ does, read from the program 2026-12-30:
 - `GET .../results/file?id=KEY&lang=en`, every 10 s, until its header
   `Status` is `done`: then the body is the archive.
 
+It takes our own name in `ppp_access` and `User-Agent`, in place of
+PPPdirect's.  On 2026-12-30 it gave, 42 s after the upload, the same result
+as for the same file sent by hand, every digit.
+
 Not known yet:
 
-- Whether it takes our own name in `ppp_access` and `User-Agent`, in place
-  of PPPdirect's.
 - PPPdirect has no field for "Contribute to passive control maintenance",
   so we send none.  That it then stays off is an assumption.
 
@@ -178,6 +181,12 @@ acknowledgment and then 0.5 s (TIM 2.25 interface description, 5.9.19).
 After such a reset the F9T sent epochs of week 0, then ones up to tens
 of milliseconds off, for 19 and 29 s.  `RXM-RAWX` has its `leapSec` bit
 clear until the time is right, so epochs without it are left out.
+
+### 24 hours
+
+L1 + L2, Ultra-rapid products, 2026-12-29 to 30, so GPS alone: 83.9 % of
+ambiguities fixed, 95 % intervals of 4 mm north, 3 mm east and 15 mm up.
+The trial below was 0.32 m off this, within its own intervals.
 
 ### First result
 
@@ -282,5 +291,3 @@ agree with `convbin`'s RINEX to the last digit written.  Its `CFG-VALSET` and
 - The geoid model for mean sea level height, and what each timing
   receiver expects.
 - CSRS-PPP limits on RINEX version and duration: not on its form.
-- Whether the F9T's ambiguities get fixed: none were in the first trial.
-  If none are in 24 h either, look for a fault in our phases.
