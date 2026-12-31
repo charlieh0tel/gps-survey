@@ -28,6 +28,7 @@ serialport = { version = "4.10.1", default-features = false }
 thiserror = "2.0.27"
 toml = "1.2.3"
 ublox-ubx = "0.4.0"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

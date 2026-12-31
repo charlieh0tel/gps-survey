@@ -1,7 +1,9 @@
 //! Writes a RINEX 3.04 observation file.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -261,8 +263,14 @@ impl Header {
     }
 }
 
-/// Writes a whole file.
-pub(crate) fn write(out: &mut impl Write, header: &Header, epochs: &[Epoch]) -> io::Result<()> {
+/// Writes a whole file at a path, over one that is there.
+pub(crate) fn write_file(path: &Path, header: &Header, epochs: &[Epoch]) -> io::Result<()> {
+    let mut out = BufWriter::new(File::create(path)?);
+    write(&mut out, header, epochs)?;
+    out.flush()
+}
+
+fn write(out: &mut impl Write, header: &Header, epochs: &[Epoch]) -> io::Result<()> {
     header.write(out)?;
     for epoch in epochs {
         write_epoch(out, header, epoch)?;

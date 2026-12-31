@@ -175,6 +175,17 @@ impl Survey {
             .with_extension(RAW_EXTENSION)
     }
 
+    /// Where the results of submissions go.
+    pub(crate) fn submissions_path(&self) -> PathBuf {
+        self.directory.join(CSRS_DIRECTORY)
+    }
+
+    /// Where the results of one made at `time` go, a UTC time as names
+    /// have it.
+    pub(crate) fn submission_path(&self, time: &str) -> PathBuf {
+        self.submissions_path().join(time)
+    }
+
     pub(crate) fn result_path(&self) -> PathBuf {
         self.directory.join(RESULT_FILE)
     }

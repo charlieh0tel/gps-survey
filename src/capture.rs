@@ -1,7 +1,7 @@
 //! Records a receiver for a set time, through failures of its port.
 
 use std::fs::{File, remove_file};
-use std::io::{self, Write, stderr};
+use std::io;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use ublox_ubx::message::Message;
 use crate::log::{PAYLOAD_MOST, SECONDS_PER_HOUR};
 use crate::receiver::{Bands, Identity, Receiver, ReceiverError, Tracking};
 use crate::survey::Survey;
+use crate::tell::tell;
 
 /// A USB port ignores its speed, but must be given one.
 const BAUD: u32 = 115_200;
@@ -205,15 +206,6 @@ impl Watch {
         self.blind = blind;
         Ok(change)
     }
-}
-
-/// Tells the user, with the time: a recording is looked back on.
-///
-/// A terminal gone or a disk full must not end it, so a failure to tell
-/// is let go.
-fn tell(text: &str) {
-    let time = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ");
-    let _ = writeln!(stderr(), "{time} {text}");
 }
 
 #[cfg(test)]

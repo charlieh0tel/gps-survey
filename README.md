@@ -8,13 +8,22 @@ See `DESIGN.md` for why it is as it is and what is not done yet.
     gps-survey init roof          # makes roof/survey.toml: fill it in
     gps-survey capture roof --device /dev/ttyACM0 --bands l1l2
     gps-survey check roof         # is it worth submitting?
-    gps-survey rinex roof         # writes roof/survey.26O
+    gps-survey submit roof        # sends it to CSRS-PPP, fetches the results
+    gps-survey import roof roof/csrs/20261231T223000Z/survey.sum
 
-Upload `survey.26O` to CSRS-PPP as static, in ITRF, and unpack what comes
-back in `roof/csrs/`.  The service needs an account.  In Claude Code with
-browser tools, the `csrs-ppp-upload` skill does the upload.  Then:
+`import` writes `roof/result.json`; `submit` ends with the line to run.
 
-    gps-survey import roof roof/csrs/survey.sum   # writes roof/result.json
+`submit` needs `unzip`, and a CSRS account in
+`~/.config/gps-survey/account.toml`; there is no password to give:
+
+    user_name = "your CSRS user ID"
+    email = "you@example.com"     # only to be sent the results as well
+
+It refuses a survey that `check` warns of, or whose orbit products are not
+out yet, unless given `--anyway`.  If it ends before the results are there,
+`gps-survey fetch roof` gets them: do not submit again.  To use the web page
+instead, `gps-survey rinex roof` writes `roof/survey.26O`: upload it as
+static, in ITRF, and unpack what comes back in `roof/csrs/`.
 
 `capture` records 24 h unless `--hours` says otherwise, sets the receiver
 up in RAM only, and takes u-blox receivers over USB: an F9

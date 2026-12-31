@@ -1,7 +1,8 @@
 # gps-survey design
 
-Status, 2026-12-29: `init`, `capture`, `check`, `rinex` and `import` work,
+Status, 2026-12-30: `init`, `capture`, `check`, `rinex` and `import` work,
 `capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
+`submit` and `fetch` have run only against an imitation of the service.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
 NRCan's CSRS-PPP service takes, and imports the position it returns.
@@ -15,14 +16,14 @@ The positions are for timing receivers in position hold.
 | Receivers | ZED-F9T first, on the ANN-MB2; then NEO/LEA-M8T for L1 antennas. |
 | Connection | USB or serial on the local host.  The tool owns the port. |
 | Language | Rust, on `gps-wire` for UBX. |
-| Submission | By hand, in a browser.  The tool prepares and imports. |
+| Submission | By the tool, through the web service of NRCan's PPPdirect; by hand in a browser if that fails. |
 | Output | Printed report and JSON.  Never writes to a timing receiver. |
 | Storage | One directory per survey. |
 | RINEX | Own small writer, checked against `convbin`. |
 
 ## Flow
 
-    capture -> check -> rinex -> (upload by hand) -> import
+    capture -> check -> submit (rinex, upload, fetch) -> import
 
 - `capture`: identify the receiver (`MON-VER`), configure it in RAM
   only, log every byte received to `.ubx`.  Settings already right are
@@ -33,6 +34,10 @@ The positions are for timing receivers in position hold.
   signals present.  Says whether the session is worth submitting.
 - `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
   slip in a dropped epoch is carried to the next one kept.
+- `submit`: write the RINEX file, upload it, wait up to an hour, unpack the
+  results.  Never sends twice by itself: when the answer is unclear it
+  says so and stops.
+- `fetch`: the waiting and unpacking alone, for the last submission.
 - `import`: read the `.sum` file returned; write `result.json`.  Only a
   file of the survey's own marker, dates and an ITRF frame is taken.
 
@@ -41,7 +46,8 @@ Survey directory:
     survey.toml    antenna, dome, ARP height, marker, receiver, notes
     raw/*.ubx      the archive; everything else can be made again
     survey.26O     sent to CSRS-PPP
-    csrs/          files returned, untouched
+    csrs/          files returned, untouched; `submit` makes a directory
+                   for each submission, named for its time
     result.json    position, sigmas, frame, epoch, dates, products used
 
 ## CSRS-PPP constraints
@@ -67,6 +73,26 @@ v3 tutorial PDFs, read 2026-12-29.
 - An antenna is calibrated only if the header has its exact IGS/NGS
   name.  Otherwise no phase center correction is applied, and NRCan
   says to use the height with caution.
+
+### Web service
+
+NRCan documents none.  This is what `ToPPP.exe` of its PPPdirect 2.2.4
+does, read from the program 2026-12-30:
+
+- `POST .../CSRS-PPP/service/submit`, `multipart/form-data`: the file as
+  `rfile_upload`, and `sysref` (`ITRF`), `process_type` (`Static`),
+  `user_name`, `return_email` (`dummy_email` for none), `nad83_epoch`,
+  `v_datum`, `language`, `cmd_process_type` and `ppp_access`.  The answer is
+  a key, or a text with `Error` in it.  No password.
+- `GET .../results/file?id=KEY&lang=en`, every 10 s, until its header
+  `Status` is `done`: then the body is the archive.
+
+Not known yet:
+
+- Whether it takes our own name in `ppp_access` and `User-Agent`, in place
+  of PPPdirect's.
+- PPPdirect has no field for "Contribute to passive control maintenance",
+  so we send none.  That it then stays off is an assumption.
 
 What each F9T gives CSRS-PPP (bands: integration manual UBX-21040375):
 

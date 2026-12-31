@@ -1,6 +1,7 @@
 //! Surveys a fixed GNSS antenna: records a receiver's raw data, checks
 //! it, and makes the RINEX file NRCan's CSRS-PPP service takes.
 
+mod account;
 mod capture;
 mod check;
 mod coordinates;
@@ -8,21 +9,26 @@ mod import;
 mod log;
 mod receiver;
 mod rinex;
+mod service;
 mod signal;
+mod submit;
 mod survey;
+mod tell;
 mod track;
 
-use std::fs::{self, File};
-use std::io::{BufWriter, Write, stdout};
-use std::path::PathBuf;
+use std::fs;
+use std::io::{self, Write, stdout};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+use crate::account::Account;
 use crate::check::Report;
 use crate::import::Position;
 use crate::log::Log;
 use crate::receiver::Bands;
+use crate::service::Service;
 use crate::survey::Survey;
 
 #[derive(Debug, Parser)]
@@ -58,6 +64,25 @@ enum Command {
     },
     /// Write the RINEX observation file for CSRS-PPP.
     Rinex { directory: PathBuf },
+    /// Send the survey to CSRS-PPP as static, in ITRF, and fetch the
+    /// results.
+    Submit {
+        directory: PathBuf,
+        /// Submit in spite of what `check` warns of, or before the
+        /// products are out.
+        #[arg(long)]
+        anyway: bool,
+        /// Another service, to test with.
+        #[arg(long, hide = true, default_value = service::ADDRESS)]
+        service: String,
+    },
+    /// Fetch the results of the last submission, if `submit` could not.
+    Fetch {
+        directory: PathBuf,
+        /// Another service, to test with.
+        #[arg(long, hide = true, default_value = service::ADDRESS)]
+        service: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -97,16 +122,37 @@ fn main() -> Result<()> {
             let log = Log::read(&survey.raw_logs()?)?;
             let header = rinex::Header::new(&survey.settings, &log)?;
             let path = survey.rinex_path(header.year());
-            let file =
-                File::create(&path).with_context(|| format!("cannot create {}", path.display()))?;
-            let mut out = BufWriter::new(file);
-            rinex::write(&mut out, &header, &log.epochs)?;
-            out.flush()?;
+            rinex::write_file(&path, &header, &log.epochs)
+                .with_context(|| format!("cannot write {}", path.display()))?;
             writeln!(stdout(), "wrote {}", path.display())?;
             for problem in Report::new(&log).problems() {
                 writeln!(stdout(), "warning: {problem}")?;
             }
         }
+        Command::Submit {
+            directory,
+            anyway,
+            service,
+        } => {
+            let survey = Survey::open(&directory)?;
+            let account = Account::read(&Account::path()?)?;
+            let summary = submit::submit(&survey, &account, &Service::new(&service), anyway)?;
+            tell_next(&directory, &summary)?;
+        }
+        Command::Fetch { directory, service } => {
+            let summary = submit::fetch(&Survey::open(&directory)?, &Service::new(&service))?;
+            tell_next(&directory, &summary)?;
+        }
     }
     Ok(())
+}
+
+/// Says what to do with a summary fetched.
+fn tell_next(directory: &Path, summary: &Path) -> io::Result<()> {
+    writeln!(
+        stdout(),
+        "next: gps-survey import {} {}",
+        directory.display(),
+        summary.display()
+    )
 }
