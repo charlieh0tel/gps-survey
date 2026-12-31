@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use gps_types::units::Milliseconds;
 use jiff::ToSpan;
 use jiff::civil::{Date, DateTime, date};
 use thiserror::Error;
@@ -13,6 +14,7 @@ use ublox_ubx::mon::MonVer;
 use ublox_ubx::nav::NavPvt;
 use ublox_ubx::rxm::RxmRawx;
 
+use crate::coordinates::EarthCentered;
 use crate::signal::identify;
 use crate::track::{Observation, Tracker};
 
@@ -56,8 +58,9 @@ impl GpsTime {
         Self(i64::from(week) * SECONDS_PER_WEEK * NANOSECONDS_PER_SECOND + within)
     }
 
-    const fn milliseconds(self) -> i64 {
-        self.0 / NANOSECONDS_PER_MILLISECOND
+    /// How long after `earlier` this is, each cut to its millisecond.
+    pub(crate) const fn milliseconds_since(self, earlier: Self) -> Milliseconds<i64> {
+        Milliseconds(self.0 / NANOSECONDS_PER_MILLISECOND - earlier.0 / NANOSECONDS_PER_MILLISECOND)
     }
 
     /// The nearest whole second.
@@ -121,8 +124,8 @@ pub(crate) struct Epoch {
 #[derive(Debug, Default)]
 pub(crate) struct Log {
     pub(crate) receiver: Option<Receiver>,
-    /// The receiver's last good fix: earth-centered, in meters.
-    pub(crate) position: Option<[f64; 3]>,
+    /// The receiver's last good fix.
+    pub(crate) position: Option<EarthCentered>,
     /// Every epoch's time, kept or not.
     pub(crate) times: Vec<GpsTime>,
     /// The first epoch within half a second of each multiple of
@@ -299,13 +302,10 @@ impl Reader {
             .measurements()
             .filter_map(|measurement| {
                 let signal = identify(measurement.system, measurement.id, measurement.signal_id)?;
-                Some(self.tracker.observe(
-                    time.milliseconds(),
-                    raw.header.clock_reset,
-                    kept,
-                    signal,
-                    &measurement,
-                ))
+                Some(
+                    self.tracker
+                        .observe(time, raw.header.clock_reset, kept, signal, &measurement),
+                )
             })
             .collect();
         if kept {
@@ -315,8 +315,8 @@ impl Reader {
     }
 }
 
-/// A fix's position in WGS 84's earth-centered axes, in meters.
-fn earth_centered(fix: &NavPvt) -> [f64; 3] {
+/// A fix's position, in WGS 84's axes.
+fn earth_centered(fix: &NavPvt) -> EarthCentered {
     const SEMI_MAJOR_AXIS: f64 = 6_378_137.0;
     const FLATTENING: f64 = 1.0 / 298.257_223_563;
     const ECCENTRICITY_SQUARED: f64 = FLATTENING * (2.0 - FLATTENING);
@@ -328,16 +328,17 @@ fn earth_centered(fix: &NavPvt) -> [f64; 3] {
     let height = f64::from(fix.height.0) * METERS;
     let radius = SEMI_MAJOR_AXIS / (1.0 - ECCENTRICITY_SQUARED * latitude.sin().powi(2)).sqrt();
     let across = (radius + height) * latitude.cos();
-    [
-        across * longitude.cos(),
-        across * longitude.sin(),
-        (radius * (1.0 - ECCENTRICITY_SQUARED) + height) * latitude.sin(),
-    ]
+    EarthCentered {
+        x: across * longitude.cos(),
+        y: across * longitude.sin(),
+        z: (radius * (1.0 - ECCENTRICITY_SQUARED) + height) * latitude.sin(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{GpsTime, Log, LogError, Reader, frames_of};
+    use crate::coordinates::EarthCentered;
     use std::path::PathBuf;
     use ublox_ubx::frame::MessageId;
     use ublox_ubx::frame::encode;
@@ -457,7 +458,7 @@ mod tests {
         payload[21] = 1;
         payload[24..28].copy_from_slice(&900_000_000_i32.to_le_bytes());
         payload[32..36].copy_from_slice(&1000_i32.to_le_bytes());
-        let [x, y, z] = read(&frame(NAV_PVT, &payload)).unwrap().position.unwrap();
+        let EarthCentered { x, y, z } = read(&frame(NAV_PVT, &payload)).unwrap().position.unwrap();
         assert!(x.abs() < 1e-6 && (y - 6_378_138.0).abs() < 1e-6 && z.abs() < 1e-6);
         payload[21] = 0;
         assert!(read(&frame(NAV_PVT, &payload)).unwrap().position.is_none());

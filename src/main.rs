@@ -3,6 +3,7 @@
 
 mod capture;
 mod check;
+mod coordinates;
 mod import;
 mod log;
 mod receiver;

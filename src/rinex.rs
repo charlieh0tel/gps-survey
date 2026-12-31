@@ -8,6 +8,7 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use thiserror::Error;
 
+use crate::coordinates::EarthCentered;
 use crate::log::{Epoch, GpsTime, INTERVAL, Log};
 use crate::signal::{Code, Satellite, System};
 use crate::survey::Settings;
@@ -63,7 +64,7 @@ pub(crate) struct Header {
     settings: Settings,
     receiver: String,
     firmware: String,
-    position: [f64; 3],
+    position: EarthCentered,
     first: GpsTime,
     last: GpsTime,
     /// Each system's signals, which fix the columns of its records.
@@ -150,7 +151,7 @@ impl Header {
             antenna,
             ..
         } = &self.settings;
-        let [x, y, z] = self.position;
+        let EarthCentered { x, y, z } = self.position;
 
         line(
             &format!(
@@ -398,7 +399,7 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             marker: "ROOF".into(),
-            approximate_position: Some([-2_694_045.123_4, -4_263_000.5, 3_896_000.25]),
+            approximate_position: Some([-2_694_045.123_4, -4_263_000.5, 3_896_000.25].into()),
             antenna: Antenna {
                 model: "AOAD/M_T".into(),
                 dome: "NONE".into(),

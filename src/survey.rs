@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::coordinates::EarthCentered;
+
 const SETTINGS_FILE: &str = "survey.toml";
 const RAW_DIRECTORY: &str = "raw";
 const CSRS_DIRECTORY: &str = "csrs";
@@ -70,8 +72,7 @@ pub(crate) struct Settings {
     pub(crate) observer: String,
     #[serde(default)]
     pub(crate) agency: String,
-    /// Earth-centered X, Y and Z, in meters.
-    pub(crate) approximate_position: Option<[f64; 3]>,
+    pub(crate) approximate_position: Option<EarthCentered>,
     pub(crate) antenna: Antenna,
 }
 
