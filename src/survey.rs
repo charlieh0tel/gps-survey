@@ -14,6 +14,8 @@ const RAW_DIRECTORY: &str = "raw";
 const CSRS_DIRECTORY: &str = "csrs";
 const RAW_EXTENSION: &str = "ubx";
 const RESULT_FILE: &str = "result.json";
+const BASELINE_FILE: &str = "baseline.json";
+const BASELINE_DIRECTORY: &str = "baseline";
 const RINEX_STEM: &str = "survey";
 const YEARS_PER_CENTURY: i16 = 100;
 
@@ -42,6 +44,10 @@ serial = ""
 height = 0.0
 east = 0.0
 north = 0.0
+# For `baseline` from this survey: how far up from the position CSRS-PPP
+# gives the antenna's L1 phase center is, in meters.  For a calibrated
+# antenna, that center's height above the antenna reference point.
+# l1_phase_center_up = 0.0
 "#;
 
 /// What went wrong with a survey directory.
@@ -95,6 +101,9 @@ pub(crate) struct Antenna {
     /// North, in meters.
     #[serde(default)]
     pub(crate) north: f64,
+    /// Up from the position CSRS-PPP gives to the L1 phase center, in
+    /// meters.
+    pub(crate) l1_phase_center_up: Option<f64>,
 }
 
 /// A survey's directory, its settings read.
@@ -188,6 +197,16 @@ impl Survey {
 
     pub(crate) fn result_path(&self) -> PathBuf {
         self.directory.join(RESULT_FILE)
+    }
+
+    /// Where the position by way of another survey goes.
+    pub(crate) fn baseline_path(&self) -> PathBuf {
+        self.directory.join(BASELINE_FILE)
+    }
+
+    /// Where RTKLIB's files for it go.
+    pub(crate) fn baseline_directory(&self) -> PathBuf {
+        self.directory.join(BASELINE_DIRECTORY)
     }
 
     /// Where to put the RINEX file of data from `year`.  CSRS-PPP refuses

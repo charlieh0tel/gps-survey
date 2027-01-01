@@ -66,12 +66,21 @@ impl GpsTime {
     }
 
     /// The nearest whole second.
-    const fn nearest_second(self) -> i64 {
+    pub(crate) const fn nearest_second(self) -> i64 {
         (self.0 + NANOSECONDS_PER_SECOND / 2) / NANOSECONDS_PER_SECOND
     }
 
     pub(crate) fn seconds_since(self, earlier: Self) -> f64 {
         (self.0 - earlier.0) as f64 / NANOSECONDS_PER_SECOND as f64
+    }
+
+    /// The time so many seconds later, to the nanosecond.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a recording's seconds are few"
+    )]
+    pub(crate) fn plus_seconds(self, seconds: f64) -> Self {
+        Self(self.0 + (seconds * NANOSECONDS_PER_SECOND as f64) as i64)
     }
 
     /// The calendar date and time, still of GPS time.

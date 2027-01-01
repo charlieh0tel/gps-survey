@@ -5,7 +5,7 @@ use std::num::{ParseFloatError, ParseIntError};
 
 use jiff::ToSpan;
 use jiff::civil::{DateTime, date};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::log::SECONDS_PER_HOUR;
@@ -23,7 +23,7 @@ const FIXED_LEAST: f64 = 50.0;
 
 /// The 95 % interval in meters over which a coordinate falls short of the
 /// aim, which is centimeters.
-const SIGMA_MOST: f64 = 0.05;
+pub(crate) const SIGMA_MOST: f64 = 0.05;
 
 /// The hours of data from which CSRS-PPP does its best.
 const HOURS_WANTED: f64 = 23.9;
@@ -74,7 +74,7 @@ impl From<ParseIntError> for Unreadable {
 
 /// How good the orbits and clocks used were.
 /// The least come first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Products {
     Unknown,
@@ -114,14 +114,14 @@ impl Products {
 
 /// A value and the half width of its 95 % interval, both in the value's
 /// unit but for an angle's interval, in meters.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Estimate {
     pub(crate) value: f64,
     pub(crate) sigma_95_meters: f64,
 }
 
 /// A height above sea level, which means little without its model.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SeaLevelHeight {
     pub(crate) meters: f64,
     /// Such as `CGVD2013`.
@@ -131,7 +131,7 @@ pub(crate) struct SeaLevelHeight {
 }
 
 /// The surveyed position, as written to `result.json`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Position {
     pub(crate) marker: String,
     /// The frame's realization, such as `IGc20`.
@@ -235,6 +235,16 @@ impl Position {
         Ok(())
     }
 
+    /// Half its 95 % intervals north, east and up, in meters.
+    pub(crate) fn sigmas(&self) -> [f64; 3] {
+        [
+            self.latitude_degrees,
+            self.longitude_degrees,
+            self.ellipsoidal_height_meters,
+        ]
+        .map(|estimate| estimate.sigma_95_meters)
+    }
+
     fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         match self.fixed_percent {
@@ -244,14 +254,7 @@ impl Position {
             }
             Some(_) => {}
         }
-        let most = [
-            self.latitude_degrees,
-            self.longitude_degrees,
-            self.ellipsoidal_height_meters,
-        ]
-        .map(|estimate| estimate.sigma_95_meters)
-        .into_iter()
-        .fold(0.0, f64::max);
+        let most = self.sigmas().into_iter().fold(0.0, f64::max);
         if most > SIGMA_MOST {
             warnings.push(format!("good to {most:.2} m only"));
         }
@@ -446,12 +449,12 @@ fn epoch(text: &str) -> Result<DateTime, Unreadable> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{ImportError, Position, Products};
     use jiff::ToSpan;
 
     /// In the form of a real summary, of a place that is no one's.
-    const SUMMARY: &str = "\
+    pub(crate) const SUMMARY: &str = "\
 VER 5.15.5 (2026-08-06)
 RNX survey.26O
 MKR ROOF

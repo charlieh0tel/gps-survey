@@ -3,6 +3,7 @@
 
 mod account;
 mod average;
+mod baseline;
 mod capture;
 mod check;
 mod coordinates;
@@ -27,6 +28,7 @@ use clap::{Parser, Subcommand};
 
 use crate::account::Account;
 use crate::average::Average;
+use crate::baseline::{Baseline, Rtklib};
 use crate::check::Report;
 use crate::import::Position;
 use crate::log::Log;
@@ -63,6 +65,17 @@ enum Command {
     /// Average the receiver's own fixes: a position good to meters, without
     /// CSRS-PPP.
     Average { directory: PathBuf },
+    /// Measure the survey's antenna from another's, recorded at the same
+    /// time nearby, by GPS L1 carrier phase.  Writes baseline.json.
+    Baseline {
+        directory: PathBuf,
+        /// The other survey, with its result.json from two bands.
+        #[arg(long)]
+        from: PathBuf,
+        /// Where RTKLIB's convbin and rnx2rtkp are, if not in PATH.
+        #[arg(long)]
+        rtklib: Option<PathBuf>,
+    },
     /// Read the .sum file CSRS-PPP returns, and write result.json.
     Import {
         directory: PathBuf,
@@ -111,6 +124,19 @@ fn main() -> Result<()> {
         Command::Average { directory } => {
             let log = Log::read(&Survey::open(&directory)?.raw_logs()?)?;
             write!(stdout(), "{}", Average::new(&log.fixes)?)?;
+        }
+        Command::Baseline {
+            directory,
+            from,
+            rtklib,
+        } => {
+            let survey = Survey::open(&directory)?;
+            let baseline = Baseline::measure(&survey, &Survey::open(&from)?, &Rtklib::new(rtklib))?;
+            let path = survey.baseline_path();
+            fs::write(&path, serde_json::to_string_pretty(&baseline)? + "\n")
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            write!(stdout(), "{baseline}")?;
+            writeln!(stdout(), "wrote {}", path.display())?;
         }
         Command::Import { directory, summary } => {
             let survey = Survey::open(&directory)?;

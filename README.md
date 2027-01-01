@@ -31,6 +31,14 @@ error; from 6 h up it answers with a warning.  Expect meters, not
 centimeters: a day of an F9T's was 2.2 m from CSRS-PPP's position in
 height.  Its 95 % intervals are for chance alone and do not cover that.
 
+An antenna on one band gets only decimeters from CSRS-PPP.  If one on two
+bands was recorded nearby at the same time, and has its `result.json`,
+`gps-survey baseline mast --from roof` measures `mast` from `roof` by GPS
+L1 carrier phase, to centimeters, and writes `mast/baseline.json`.  It
+needs RTKLIB's `convbin` and `rnx2rtkp`, in `PATH` or where `--rtklib`
+says, and 10 h recorded by both.  The position is that of the L1 phase
+center; for its height set `l1_phase_center_up` in `roof/survey.toml`.
+
 `capture` records 24 h unless `--hours` says otherwise, sets the receiver
 up in RAM only, and takes u-blox receivers over USB: an F9
 with `--bands`, an M8 that sends raw data (an M8T) without.  Do not use it

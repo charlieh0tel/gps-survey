@@ -1,8 +1,8 @@
 # gps-survey design
 
-Status, 2026-12-31: `init`, `capture`, `check`, `average`, `rinex` and
-`import` work, `capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
-`submit` has run once against the service itself; `fetch` only against an
+Status, 2027-01-01: `init`, `capture`, `check`, `average`, `baseline`,
+`rinex` and `import` work, `capture` over USB only.  It has run on a ZED-F9T-20B and a LEA-M8T-0.
+`submit` has run against the service itself; `fetch` only against an
 imitation of it.
 
 Surveys a fixed antenna: logs raw GNSS data, makes the RINEX file
@@ -39,6 +39,15 @@ The positions are for timing receivers in position hold.
   and 4 h, the widest taken.  They leave out errors that last all day.
   Under a day it warns: over 46 h of an M8T, the mean height of any 6 h
   ranged over 3.9 m, of any 24 h over 0.6 m.
+- `baseline`: an antenna's position from that of another nearby, recorded at
+  the same time.  RTKLIB solves the GPS L1 double differences of our own
+  RINEX files, with the broadcast orbits `convbin` takes from the
+  reference's raw logs.  It also solves pieces of about 4 h alone, and
+  refuses a result they are not within 5 cm of, one whose ambiguities are
+  not fixed, and a reference without two bands.  RTKLIB goes on with the
+  reference's last epoch through a gap: such times are left out.  Writes
+  `baseline.json`, not `result.json`, which may have CSRS-PPP's own
+  position to compare.
 - `rinex`: RINEX 3.04 observations at 30 s, from the raw log.  A cycle
   slip in a dropped epoch is carried to the next one kept.
 - `submit`: write the RINEX file, upload it, wait up to an hour, unpack the
@@ -56,6 +65,8 @@ Survey directory:
     csrs/          files returned, untouched; `submit` makes a directory
                    for each submission, named for its time
     result.json    position, sigmas, frame, epoch, dates, products used
+    baseline/      RTKLIB's files for `baseline`
+    baseline.json  position by way of another survey
 
 ## CSRS-PPP constraints
 
@@ -126,7 +137,8 @@ ANN-MB2 (data sheet UBXDOC-963802114-12775 R03):
   120 mm ground plane.  Uncorrected, that is about 1.2 cm of height on two
   bands.  CSRS-PPP's height for it is that of the two bands' phase center:
   12.4 mm less is the ARP's, and 3.3 mm less the L1 phase center's.  The
-  tool does not correct it.
+  tool does not correct it, but for `baseline`, which takes the -3.3 mm
+  from `l1_phase_center_up`.
 - L1 band is specified to 1602 MHz and GLONASS L1 runs to about 1606, so
   GLONASS may be weaker.
 - 3 to 5 V bias, 15 mA; 5 m of RG-174 attached.
@@ -290,6 +302,15 @@ Checked on a 55 minute F9T log, 2026-12-29: its pseudoranges and phases
 agree with `convbin`'s RINEX to the last digit written.  Its `CFG-VALSET` and
 `CFG-VALGET` work on the F9T: `capture` reads every setting back.  Its
 `CFG-RATE` and `CFG-MSG` work on the M8T, which acknowledges them.
+
+## Baseline
+
+The pinwheel from the ANN-MB2, 1.6 m away, 2026-12-29 to 31: two sessions,
+each with its own day of both antennas, agree within 2 mm, and their pieces
+within 1.6 cm of each whole.  CSRS-PPP's own L1 result is 6 cm from it
+horizontally and 36 cm higher.  The ANN-MB2's L1 alone is 32 cm higher than
+its two bands, so that is the processing's error, not the antenna's.  The
+two receivers have not been compared on one antenna.
 
 ## Open
 
