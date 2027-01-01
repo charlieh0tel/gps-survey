@@ -3,10 +3,12 @@
 use std::fmt::{self, Display, Formatter};
 use std::num::{ParseFloatError, ParseIntError};
 
+use jiff::ToSpan;
 use jiff::civil::{DateTime, date};
-use jiff::{ToSpan, Unit};
 use serde::Serialize;
 use thiserror::Error;
+
+use crate::log::SECONDS_PER_HOUR;
 
 const MINUTES_PER_DEGREE: f64 = 60.0;
 const SECONDS_PER_DEGREE: f64 = 3600.0;
@@ -253,7 +255,7 @@ impl Position {
         if most > SIGMA_MOST {
             warnings.push(format!("good to {most:.2} m only"));
         }
-        let hours = (self.end - self.begin).total(Unit::Hour).unwrap_or(0.0);
+        let hours = self.end.duration_since(self.begin).as_secs_f64() / SECONDS_PER_HOUR;
         if hours < HOURS_WANTED {
             warnings.push(format!("from {hours:.1} h of data, not a day"));
         }
@@ -567,6 +569,19 @@ GHT -20.2500
             assert_eq!(warnings.len(), 1, "{to}: {warnings:?}");
             assert!(warnings[0].contains(warning), "{to}: {warnings:?}");
         }
+    }
+
+    #[test]
+    fn takes_more_than_a_day_as_enough() {
+        let none = Vec::<String>::new();
+        assert_eq!(
+            warnings("END 2026-12-30 06:29", "END 2026-12-30 06:45"),
+            none
+        );
+        assert_eq!(
+            warnings("END 2026-12-30 06:29", "END 2027-01-02 06:29"),
+            none
+        );
     }
 
     #[test]
