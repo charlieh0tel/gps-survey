@@ -12,6 +12,7 @@ mod receiver;
 mod rinex;
 mod service;
 mod signal;
+mod statistics;
 mod submit;
 mod survey;
 mod tell;
