@@ -387,12 +387,12 @@ mod tests {
     use crate::signal::identify;
     use crate::survey::{Antenna, Settings};
     use crate::track::{Observation, Phase};
+    use gps_types::units::SatelliteId;
     use jiff::civil::date;
-    use ublox_ubx::message::{SIGNAL_GLONASS_L1_OF, SIGNAL_GPS_L1_CA, SIGNAL_GPS_L2_CL};
-    use ublox_ubx::message::{SYSTEM_GLONASS, SYSTEM_GPS};
+    use ublox_ubx::gnss::{Signal, System};
 
-    fn seen(system: u8, number: u8, signal: u8, phase: Option<Phase>) -> Observation {
-        let (satellite, code) = identify(system, number, signal).unwrap();
+    fn seen(number: u8, signal: Signal, phase: Option<Phase>) -> Observation {
+        let (satellite, code) = identify(SatelliteId(number), signal).unwrap();
         Observation {
             satellite,
             code,
@@ -400,7 +400,7 @@ mod tests {
             phase,
             doppler: -860.941,
             strength: 45,
-            channel: (system == SYSTEM_GLONASS).then_some(-4),
+            channel: (signal.system() == System::Glonass).then_some(-4),
         }
     }
 
@@ -434,14 +434,14 @@ mod tests {
                 Epoch {
                     time: GpsTime::new(2451, 172_799.993),
                     observations: vec![
-                        seen(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA, phase(true)),
-                        seen(SYSTEM_GPS, 5, SIGNAL_GPS_L2_CL, phase(false)),
-                        seen(SYSTEM_GPS, 7, SIGNAL_GPS_L2_CL, None),
+                        seen(5, Signal::GpsL1Ca, phase(true)),
+                        seen(5, Signal::GpsL2Cl, phase(false)),
+                        seen(7, Signal::GpsL2Cl, None),
                     ],
                 },
                 Epoch {
                     time: GpsTime::new(2451, 172_830.0),
-                    observations: vec![seen(SYSTEM_GLONASS, 4, SIGNAL_GLONASS_L1_OF, phase(false))],
+                    observations: vec![seen(4, Signal::GlonassL1Of, phase(false))],
                 },
             ],
             ..Log::default()

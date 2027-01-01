@@ -2,11 +2,8 @@
 
 use std::fmt::{Display, Formatter, Result};
 
-use ublox_ubx::message::{
-    SIGNAL_GALILEO_E1_C, SIGNAL_GALILEO_E5A_Q, SIGNAL_GLONASS_L1_OF, SIGNAL_GLONASS_L2_OF,
-    SIGNAL_GPS_L1_CA, SIGNAL_GPS_L2_CL, SIGNAL_GPS_L2_CM, SYSTEM_GALILEO, SYSTEM_GLONASS,
-    SYSTEM_GPS,
-};
+use gps_types::units::SatelliteId;
+use ublox_ubx::gnss::Signal;
 
 /// The highest satellite number RINEX has for each system.
 const GPS_SATELLITES: u8 = 32;
@@ -71,15 +68,18 @@ impl Display for Code {
 /// CSRS-PPP does not take.
 ///
 /// What it takes is NRCan's list of signals for v5.
-pub(crate) const fn identify(system: u8, number: u8, signal: u8) -> Option<(Satellite, Code)> {
-    let (system, band, attribute) = match (system, signal) {
-        (SYSTEM_GPS, SIGNAL_GPS_L1_CA) => (System::Gps, '1', 'C'),
-        (SYSTEM_GPS, SIGNAL_GPS_L2_CL) => (System::Gps, '2', 'L'),
-        (SYSTEM_GPS, SIGNAL_GPS_L2_CM) => (System::Gps, '2', 'S'),
-        (SYSTEM_GLONASS, SIGNAL_GLONASS_L1_OF) => (System::Glonass, '1', 'C'),
-        (SYSTEM_GLONASS, SIGNAL_GLONASS_L2_OF) => (System::Glonass, '2', 'C'),
-        (SYSTEM_GALILEO, SIGNAL_GALILEO_E1_C) => (System::Galileo, '1', 'C'),
-        (SYSTEM_GALILEO, SIGNAL_GALILEO_E5A_Q) => (System::Galileo, '5', 'Q'),
+pub(crate) const fn identify(
+    SatelliteId(number): SatelliteId,
+    signal: Signal,
+) -> Option<(Satellite, Code)> {
+    let (system, band, attribute) = match signal {
+        Signal::GpsL1Ca => (System::Gps, '1', 'C'),
+        Signal::GpsL2Cl => (System::Gps, '2', 'L'),
+        Signal::GpsL2Cm => (System::Gps, '2', 'S'),
+        Signal::GlonassL1Of => (System::Glonass, '1', 'C'),
+        Signal::GlonassL2Of => (System::Glonass, '2', 'C'),
+        Signal::GalileoE1C => (System::Galileo, '1', 'C'),
+        Signal::GalileoE5aQ => (System::Galileo, '5', 'Q'),
         _ => return None,
     };
     if number == 0 || number > system.satellites() {
@@ -91,26 +91,27 @@ pub(crate) const fn identify(system: u8, number: u8, signal: u8) -> Option<(Sate
 #[cfg(test)]
 mod tests {
     use super::identify;
-    use ublox_ubx::message::{SYSTEM_BEIDOU, SYSTEM_GALILEO, SYSTEM_GLONASS, SYSTEM_GPS};
+    use gps_types::units::SatelliteId;
+    use ublox_ubx::gnss::Signal;
 
-    fn name(system: u8, number: u8, signal: u8) -> Option<String> {
-        identify(system, number, signal).map(|(satellite, code)| format!("{satellite} {code}"))
+    fn name(number: u8, signal: Signal) -> Option<String> {
+        identify(SatelliteId(number), signal).map(|(satellite, code)| format!("{satellite} {code}"))
     }
 
     #[test]
     fn names_the_signals_csrs_ppp_takes() {
-        assert_eq!(name(SYSTEM_GPS, 5, 0).as_deref(), Some("G05 1C"));
-        assert_eq!(name(SYSTEM_GPS, 32, 3).as_deref(), Some("G32 2L"));
-        assert_eq!(name(SYSTEM_GALILEO, 2, 4).as_deref(), Some("E02 5Q"));
-        assert_eq!(name(SYSTEM_GLONASS, 24, 2).as_deref(), Some("R24 2C"));
+        assert_eq!(name(5, Signal::GpsL1Ca).as_deref(), Some("G05 1C"));
+        assert_eq!(name(32, Signal::GpsL2Cl).as_deref(), Some("G32 2L"));
+        assert_eq!(name(2, Signal::GalileoE5aQ).as_deref(), Some("E02 5Q"));
+        assert_eq!(name(24, Signal::GlonassL2Of).as_deref(), Some("R24 2C"));
     }
 
     #[test]
     fn refuses_the_others() {
-        assert_eq!(name(SYSTEM_GPS, 5, 7), None, "GPS L5 Q");
-        assert_eq!(name(SYSTEM_GALILEO, 2, 6), None, "Galileo E5b Q");
-        assert_eq!(name(SYSTEM_BEIDOU, 5, 0), None);
-        assert_eq!(name(SYSTEM_GLONASS, 255, 0), None, "unidentified");
-        assert_eq!(name(SYSTEM_GPS, 0, 0), None);
+        assert_eq!(name(5, Signal::GpsL5Q), None);
+        assert_eq!(name(2, Signal::GalileoE5bQ), None);
+        assert_eq!(name(5, Signal::BeiDouB1iD1), None);
+        assert_eq!(name(255, Signal::GlonassL1Of), None, "unidentified");
+        assert_eq!(name(0, Signal::GpsL1Ca), None);
     }
 }

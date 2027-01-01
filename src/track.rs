@@ -88,7 +88,7 @@ impl Tracker {
         });
         let usable = measurement.carrier_phase_valid
             && measurement.half_cycle_valid
-            && measurement.carrier_phase_deviation <= PHASE_DEVIATION_MOST;
+            && measurement.carrier_phase_deviation.get() <= PHASE_DEVIATION_MOST;
         // A reset steps phase and code alike by whole milliseconds, whole
         // cycles of every carrier here but a GLONASS channel's.
         let stepped = clock_reset && satellite.system == System::Glonass;
@@ -107,12 +107,12 @@ impl Tracker {
             code,
             pseudorange: measurement
                 .pseudorange_valid
-                .then(|| f64::from_bits(measurement.pseudorange.0)),
+                .then(|| f64::from_bits(measurement.pseudorange.bits)),
             phase: usable.then(|| Phase {
-                cycles: f64::from_bits(measurement.carrier_phase.0),
+                cycles: f64::from_bits(measurement.carrier_phase.bits),
                 slipped,
             }),
-            doppler: f64::from(f32::from_bits(measurement.doppler.0)),
+            doppler: f64::from(f32::from_bits(measurement.doppler.bits)),
             strength: measurement.signal.0,
             channel: measurement.glonass_slot(),
         }
@@ -124,11 +124,15 @@ pub(crate) mod tests {
     use super::Tracker;
     use crate::log::GpsTime;
     use crate::signal::identify;
-    use gps_types::units::{DecibelHertz, Milliseconds};
-    use ublox_ubx::message::SIGNAL_GPS_L1_CA;
-    use ublox_ubx::message::{SYSTEM_GLONASS, SYSTEM_GPS};
-    use ublox_ubx::rxm::Measurement;
+    use gps_types::codec::Coded;
+    use gps_types::units::{DecibelHertz, Milliseconds, SatelliteId};
+    use ublox_ubx::gnss::{Signal, System};
+    use ublox_ubx::rxm::{
+        CarrierPhaseDeviation, DopplerDeviation, Measurement, PseudorangeDeviation,
+    };
     use ublox_ubx::units::{F32Bits, F64Bits};
+
+    const SATELLITE: SatelliteId = SatelliteId(5);
 
     /// A time so many milliseconds into a week.
     fn at(milliseconds: u32) -> GpsTime {
@@ -138,18 +142,18 @@ pub(crate) mod tests {
     /// A good GPS L1 C/A measurement of satellite 5.
     pub(crate) fn measurement(lock: u16) -> Measurement {
         Measurement {
-            pseudorange: F64Bits(21_707_706.836_f64.to_bits()),
-            carrier_phase: F64Bits(114_074_768.368_f64.to_bits()),
-            doppler: F32Bits((-860.941_f32).to_bits()),
-            system: SYSTEM_GPS,
-            id: 5,
-            signal_id: SIGNAL_GPS_L1_CA,
+            pseudorange: F64Bits::from_bits(21_707_706.836_f64.to_bits()),
+            carrier_phase: F64Bits::from_bits(114_074_768.368_f64.to_bits()),
+            doppler: F32Bits::from_bits((-860.941_f32).to_bits()),
+            system: Coded::Known(System::Gps),
+            id: SATELLITE,
+            signal_id: Signal::GpsL1Ca.value(),
             frequency: 0,
             lock_time: Milliseconds(lock),
             signal: DecibelHertz(45),
-            pseudorange_deviation: 4,
-            carrier_phase_deviation: 1,
-            doppler_deviation: 6,
+            pseudorange_deviation: PseudorangeDeviation::new(4).unwrap(),
+            carrier_phase_deviation: CarrierPhaseDeviation::new(1).unwrap(),
+            doppler_deviation: DopplerDeviation::new(6).unwrap(),
             pseudorange_valid: true,
             carrier_phase_valid: true,
             half_cycle_valid: true,
@@ -161,7 +165,7 @@ pub(crate) mod tests {
     /// and gives each phase's `slipped`.
     fn slips(epochs: &[(Measurement, bool)]) -> Vec<Option<bool>> {
         let mut tracker = Tracker::default();
-        let signal = identify(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA).unwrap();
+        let signal = identify(SATELLITE, Signal::GpsL1Ca).unwrap();
         (0..)
             .step_by(1000)
             .zip(epochs)
@@ -206,7 +210,7 @@ pub(crate) mod tests {
     #[test]
     fn a_noisy_phase_is_dropped_but_not_a_slip() {
         let noisy = Measurement {
-            carrier_phase_deviation: 6,
+            carrier_phase_deviation: CarrierPhaseDeviation::new(6).unwrap(),
             ..measurement(6000)
         };
         let epochs = [
@@ -244,7 +248,7 @@ pub(crate) mod tests {
     #[test]
     fn a_reacquired_signal_is_a_slip_even_with_a_longer_lock() {
         let mut tracker = Tracker::default();
-        let signal = identify(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA).unwrap();
+        let signal = identify(SATELLITE, Signal::GpsL1Ca).unwrap();
         tracker.observe(at(0), false, true, signal, &measurement(1000));
         let after = tracker.observe(at(20_000), false, true, signal, &measurement(5000));
         assert!(after.phase.unwrap().slipped);
@@ -254,7 +258,7 @@ pub(crate) mod tests {
     fn a_gap_longer_than_the_lock_count_is_a_slip() {
         let slipped_after = |gap| {
             let mut tracker = Tracker::default();
-            let signal = identify(SYSTEM_GPS, 5, SIGNAL_GPS_L1_CA).unwrap();
+            let signal = identify(SATELLITE, Signal::GpsL1Ca).unwrap();
             tracker.observe(at(0), false, true, signal, &measurement(64_500));
             let after = tracker.observe(at(gap), false, true, signal, &measurement(64_500));
             after.phase.unwrap().slipped
@@ -266,9 +270,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_clock_reset_is_a_slip_of_glonass_alone() {
-        for (system, slipped) in [(SYSTEM_GPS, false), (SYSTEM_GLONASS, true)] {
+        for (signal, slipped) in [(Signal::GpsL1Ca, false), (Signal::GlonassL1Of, true)] {
             let mut tracker = Tracker::default();
-            let signal = identify(system, 5, SIGNAL_GPS_L1_CA).unwrap();
+            let signal = identify(SATELLITE, signal).unwrap();
             tracker.observe(at(0), false, true, signal, &measurement(5000));
             let after = tracker.observe(at(1000), true, true, signal, &measurement(6000));
             assert_eq!(after.phase.unwrap().slipped, slipped);

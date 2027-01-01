@@ -282,7 +282,7 @@ committed: the tests make their own data.
 
 ## gps-wire
 
-`ublox-ubx` 0.4.0 has what the F9T and the M8T need: `RXM-RAWX` with
+`ublox-ubx` 0.5.0 has what the F9T and the M8T need: `RXM-RAWX` with
 names for its `sigId`s and the GLONASS channel, `MON-VER`, `CFG-VALSET` /
 `CFG-VALGET`, `CFG-RATE` and `CFG-MSG`.  It is GPL-3.0-only.
 

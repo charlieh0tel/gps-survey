@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use clap::ValueEnum;
 use gps_types::units::Milliseconds;
 use thiserror::Error;
-use ublox_ubx::cfg::{CfgMsg, CfgRate, TimeReference};
+use ublox_ubx::cfg::{CfgMsg, CfgRate, MeasurementRate, NavigationRate, TimeReference};
 use ublox_ubx::frame::{Deframer, Encode, EncodeError, Frame, MessageId, poll};
 use ublox_ubx::message::{
     CFG_MSG, CFG_RATE, CFG_VALGET, CFG_VALSET, MON_VER, Message, NAV_PVT, RXM_RAWX, RXM_SFRBX,
@@ -40,11 +40,12 @@ const RAW_TIME: Duration = Duration::from_secs(30);
 /// tracking: 0.5 s at least (TIM 2.25 interface description, 5.9.19).
 const SIGNAL_RESTART: Duration = Duration::from_secs(1);
 
-/// Milliseconds between measurements.
-const MEASUREMENT_INTERVAL: u16 = 1000;
+/// The time between measurements.
+const MEASUREMENT_RATE: MeasurementRate =
+    MeasurementRate::new(Milliseconds(1000)).expect("an interval a receiver takes");
 
 /// Measurements to a navigation solution.
-const MEASUREMENTS_PER_FIX: u16 = 1;
+const NAVIGATION_RATE: NavigationRate = NavigationRate::new(1).expect("a ratio a receiver takes");
 
 /// Room for what one read may give.
 const READ_MOST: usize = 1 << 16;
@@ -129,8 +130,8 @@ impl Bands {
 /// What the receiver is to send, over USB, once a second.
 fn output_items() -> Vec<ConfigItem> {
     [
-        (ConfigKey::RATE_MEAS, u64::from(MEASUREMENT_INTERVAL)),
-        (ConfigKey::RATE_NAV, u64::from(MEASUREMENTS_PER_FIX)),
+        (ConfigKey::RATE_MEAS, u64::from(MEASUREMENT_RATE.get().0)),
+        (ConfigKey::RATE_NAV, u64::from(NAVIGATION_RATE.get())),
         (ConfigKey::MSGOUT_UBX_RXM_RAWX_USB, 1),
         (ConfigKey::MSGOUT_UBX_RXM_SFRBX_USB, 1),
         (ConfigKey::MSGOUT_UBX_NAV_PVT_USB, 1),
@@ -273,8 +274,8 @@ impl<P: Read + Write, L: Write> Receiver<P, L> {
             "CFG-RATE",
             CFG_RATE,
             &CfgRate {
-                measurement_rate: Milliseconds(MEASUREMENT_INTERVAL),
-                navigation_rate: MEASUREMENTS_PER_FIX,
+                measurement_rate: MEASUREMENT_RATE,
+                navigation_rate: NAVIGATION_RATE,
                 time_reference: TimeReference::Gps,
             },
         )?;

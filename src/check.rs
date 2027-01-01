@@ -286,8 +286,8 @@ mod tests {
     use crate::log::{Epoch, GpsTime, Log, Receiver};
     use crate::signal::identify;
     use crate::track::{Observation, Phase};
-    use ublox_ubx::message::SYSTEM_GPS;
-    use ublox_ubx::message::{SIGNAL_GPS_L1_CA, SIGNAL_GPS_L2_CL};
+    use gps_types::units::SatelliteId;
+    use ublox_ubx::gnss::Signal;
 
     /// A log of a 30 s epoch each, from GPS satellites 1 to `count` on
     /// L1 and L2C, without the epochs `missing` names.
@@ -298,10 +298,10 @@ mod tests {
                 time: GpsTime::new(2451, f64::from(index) * 30.0),
                 observations: (1..=count)
                     .flat_map(|number| {
-                        [SIGNAL_GPS_L1_CA, SIGNAL_GPS_L2_CL].map(|signal| (number, signal))
+                        [Signal::GpsL1Ca, Signal::GpsL2Cl].map(|signal| (number, signal))
                     })
                     .map(|(number, signal)| {
-                        let (satellite, code) = identify(SYSTEM_GPS, number, signal).unwrap();
+                        let (satellite, code) = identify(SatelliteId(number), signal).unwrap();
                         Observation {
                             satellite,
                             code,

@@ -280,13 +280,12 @@ mod tests {
     use crate::survey::Survey;
     use crate::track::Tracker;
     use crate::track::tests::measurement;
+    use gps_types::units::SatelliteId;
     use jiff::civil::date;
     use std::fs;
     use std::time::Duration;
     use tempfile::TempDir;
-    use ublox_ubx::message::{
-        SIGNAL_GALILEO_E1_C, SIGNAL_GALILEO_E5A_Q, SIGNAL_GPS_L2_CL, SYSTEM_GALILEO, SYSTEM_GPS,
-    };
+    use ublox_ubx::gnss::Signal;
 
     const PAUSE: Duration = Duration::from_millis(1);
     const MOST: Duration = Duration::from_secs(5);
@@ -363,25 +362,22 @@ mod tests {
     #[test]
     fn says_when_the_products_are_not_out() {
         const NOON: f64 = 2.0 * 86_400.0 + 43_230.0;
-        let epochs = |signals: &[(u8, u8)]| {
+        let epochs = |signals: &[Signal]| {
             let time = GpsTime::new(2451, NOON);
             let observations = signals
                 .iter()
-                .map(|&(system, signal)| {
-                    let signal = identify(system, 5, signal).unwrap();
+                .map(|&signal| {
+                    let signal = identify(SatelliteId(5), signal).unwrap();
                     Tracker::default().observe(time, false, true, signal, &measurement(1000))
                 })
                 .collect();
             [Epoch { time, observations }]
         };
-        let ultra = epochs(&[
-            (SYSTEM_GPS, SIGNAL_GPS_L2_CL),
-            (SYSTEM_GALILEO, SIGNAL_GALILEO_E1_C),
-        ]);
+        let ultra = epochs(&[Signal::GpsL2Cl, Signal::GalileoE1C]);
         let early = too_early(&ultra, date(2026, 12, 29).at(14, 29, 59, 0)).unwrap();
         assert!(early.contains("Ultra-rapid") && early.contains("2026-12-29 14:30"));
         assert_eq!(too_early(&ultra, date(2026, 12, 29).at(14, 30, 0, 0)), None);
-        let rapid = epochs(&[(SYSTEM_GALILEO, SIGNAL_GALILEO_E5A_Q)]);
+        let rapid = epochs(&[Signal::GalileoE5aQ]);
         let early = too_early(&rapid, date(2026, 12, 30).at(17, 59, 0, 0)).unwrap();
         assert!(early.contains("Rapid") && early.contains("2026-12-30 18:00"));
         assert_eq!(too_early(&rapid, date(2026, 12, 30).at(18, 0, 0, 0)), None);

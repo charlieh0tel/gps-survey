@@ -4,11 +4,13 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use gps_types::codec::Coded;
 use gps_types::units::Milliseconds;
 use jiff::ToSpan;
 use jiff::civil::{Date, DateTime, date};
 use thiserror::Error;
 use ublox_ubx::frame::{Deframer, Frame, FrameError};
+use ublox_ubx::gnss::Signal;
 use ublox_ubx::message::Message;
 use ublox_ubx::mon::MonVer;
 use ublox_ubx::nav::{FixType, NavPvt};
@@ -211,8 +213,8 @@ fn frames_of(
 fn settled_time(raw: &RxmRawx<'_>) -> Option<GpsTime> {
     raw.header.leap_seconds_known.then(|| {
         GpsTime::new(
-            raw.header.week,
-            f64::from_bits(raw.header.receiver_time_of_week.0),
+            raw.header.week.0,
+            f64::from_bits(raw.header.receiver_time_of_week.bits),
         )
     })
 }
@@ -264,7 +266,7 @@ impl Reader {
             Message::NavPvt(fix) if fix.fix_ok && !fix.position_invalid => {
                 let position = geodetic(fix).earth_centered();
                 self.log.position = Some(position);
-                if fix.fix_type == FixType::ThreeD
+                if fix.fix_type == Coded::Known(FixType::ThreeD)
                     && let Some(time) = self.now
                 {
                     self.log.fixes.push(Fix { time, position });
@@ -321,7 +323,11 @@ impl Reader {
         let mut observations: Vec<_> = raw
             .measurements()
             .filter_map(|measurement| {
-                let signal = identify(measurement.system, measurement.id, measurement.signal_id)?;
+                // Not `RxmRawx::signal_kind`: it names none of an M8's,
+                // whose `sigId` is reserved.  That is 0, which is right
+                // for the L1 signals that are all an M8 has.
+                let signal = Signal::new(measurement.system.known()?, measurement.signal_id)?;
+                let signal = identify(measurement.id, signal)?;
                 Some(
                     self.tracker
                         .observe(time, raw.header.clock_reset, kept, signal, &measurement),
